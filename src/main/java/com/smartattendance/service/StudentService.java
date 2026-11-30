@@ -24,4 +24,7 @@ public interface StudentService {
     boolean registerFace(Long studentId, MultipartFile image);
 
     boolean uploadProfilePicture(Long studentId, MultipartFile image);
+
+    boolean replaceFace(Long studentId, MultipartFile image);
+
 }

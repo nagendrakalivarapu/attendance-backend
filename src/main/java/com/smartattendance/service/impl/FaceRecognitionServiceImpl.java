@@ -29,6 +29,7 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import org.springframework.http.HttpMethod;
 
 @Service
 @RequiredArgsConstructor
@@ -51,6 +52,34 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
             "/face/recognize";
 
     private final RestTemplate restTemplate;
+
+    private static final String REPLACE_ENDPOINT = "/face/replace";
+
+
+    private boolean isFaceValidationError(String code) {
+
+        if (code == null) {
+            return false;
+        }
+
+        return switch (code) {
+            case "INVALID_IMAGE",
+                 "LOW_BRIGHTNESS",
+                 "HIGH_BRIGHTNESS",
+                 "NO_FACE",
+                 "MULTIPLE_FACES",
+                 "LOW_DETECTION_CONFIDENCE",
+                 "FACE_TOO_SMALL",
+                 "INVALID_FACE_REGION",
+                 "BLURRY_IMAGE",
+                 "EMBEDDING_FAILED",
+                 "INVALID_EMBEDDING",
+                 "IMAGE_SAVE_FAILED" -> true;
+
+            default -> false;
+        };
+    }
+
 
     @Value("${face.api.url:}")
     private String faceApiUrl;
@@ -111,13 +140,13 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
     // REGISTER FACE
     // =====================================================
 
+
     @Override
     public boolean registerFace(
             String registrationNumber,
             MultipartFile image) {
 
         String studentId = normalizeStudentId(registrationNumber);
-
         validateImagePresent(image);
 
         try {
@@ -137,23 +166,36 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
                             Map.class
                     );
 
-            if (!response.getStatusCode().is2xxSuccessful()
-                    || response.getBody() == null) {
-
-                log.warn(
-                        "Face registration returned an empty or unsuccessful HTTP response."
-                );
-
-                return false;
+            if (response.getBody() == null) {
+                throw faceServiceUnavailable();
             }
 
             Map<?, ?> responseBody = response.getBody();
 
             if (!Boolean.TRUE.equals(responseBody.get("success"))) {
 
+                String code = getString(responseBody, "code");
+
                 logRegistrationFailure(responseBody);
 
-                return false;
+                if ("ALREADY_REGISTERED".equals(code)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.CONFLICT,
+                            "Face is already registered for this student."
+                    );
+                }
+
+                if (isFaceValidationError(code)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "Face image validation failed."
+                    );
+                }
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Face registration failed."
+                );
             }
 
             String returnedStudentId =
@@ -161,46 +203,36 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
 
             if (returnedStudentId == null
                     || !studentId.equals(returnedStudentId.trim())) {
-
-                log.error(
-                        "Face registration returned an unexpected student identifier."
-                );
-
-                return false;
+                throw faceServiceUnavailable();
             }
 
             log.info("Face registration completed successfully.");
 
             return true;
 
+        } catch (ResponseStatusException ex) {
+            throw ex;
+
         } catch (HttpStatusCodeException ex) {
-
-            logUpstreamHttpError(
-                    "Face registration",
-                    ex
-            );
-
-            return false;
+            logUpstreamHttpError("Face registration", ex);
+            throw faceServiceUnavailable();
 
         } catch (ResourceAccessException ex) {
-
             log.error(
                     "Face registration service is unreachable: {}",
                     ex.getClass().getSimpleName()
             );
-
-            return false;
+            throw faceServiceUnavailable();
 
         } catch (RestClientException ex) {
-
             log.error(
                     "Face registration request failed: {}",
                     ex.getClass().getSimpleName()
             );
-
-            return false;
+            throw faceServiceUnavailable();
         }
     }
+
 
     // =====================================================
     // RECOGNIZE FACE
@@ -306,6 +338,114 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
             throw faceServiceUnavailable();
         }
     }
+
+
+    @Override
+    public boolean replaceFace(
+            String registrationNumber,
+            MultipartFile image) {
+
+        String studentId = normalizeStudentId(registrationNumber);
+        validateImagePresent(image);
+
+        try {
+            MultiValueMap<String, Object> body =
+                    new LinkedMultiValueMap<>();
+
+            body.add("student_id", studentId);
+            body.add("image", createImagePart(image));
+
+            HttpEntity<MultiValueMap<String, Object>> request =
+                    new HttpEntity<>(body, createHeaders());
+
+            ResponseEntity<Map> response =
+                    restTemplate.exchange(
+                            getFaceApiUrl() + REPLACE_ENDPOINT,
+                            HttpMethod.PUT,
+                            request,
+                            Map.class
+                    );
+
+            if (response.getBody() == null) {
+                throw faceServiceUnavailable();
+            }
+
+            Map<?, ?> responseBody = response.getBody();
+
+            if (!Boolean.TRUE.equals(responseBody.get("success"))) {
+
+                String code = getString(responseBody, "code");
+
+                log.warn(
+                        "Face replacement failed. Code: {}",
+                        safeLogValue(code)
+                );
+
+                if ("FACE_NOT_REGISTERED".equals(code)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "No existing face registration was found."
+                    );
+                }
+
+                if (isFaceValidationError(code)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.UNPROCESSABLE_ENTITY,
+                            "Replacement face image validation failed."
+                    );
+                }
+
+                if ("ROLLBACK_FAILED".equals(code)) {
+                    throw new ResponseStatusException(
+                            HttpStatus.INTERNAL_SERVER_ERROR,
+                            "Face replacement failed. Storage requires verification."
+                    );
+                }
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_GATEWAY,
+                        "Face replacement failed."
+                );
+            }
+
+            String returnedStudentId =
+                    getString(responseBody, "studentId");
+
+            if (returnedStudentId == null
+                    || !studentId.equals(returnedStudentId.trim())) {
+                throw faceServiceUnavailable();
+            }
+
+            log.info(
+                    "Face replacement completed for student {}.",
+                    studentId
+            );
+
+            return true;
+
+        } catch (ResponseStatusException ex) {
+            throw ex;
+
+        } catch (HttpStatusCodeException ex) {
+            logUpstreamHttpError("Face replacement", ex);
+            throw faceServiceUnavailable();
+
+        } catch (ResourceAccessException ex) {
+            log.error(
+                    "Face replacement service is unreachable: {}",
+                    ex.getClass().getSimpleName()
+            );
+            throw faceServiceUnavailable();
+
+        } catch (RestClientException ex) {
+            log.error(
+                    "Face replacement request failed: {}",
+                    ex.getClass().getSimpleName()
+            );
+            throw faceServiceUnavailable();
+        }
+    }
+
 
     // =====================================================
     // COMMON REQUEST HEADERS

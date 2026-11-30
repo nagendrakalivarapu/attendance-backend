@@ -108,6 +108,23 @@ public class StudentController {
 
         return ResponseEntity.ok("Face registered successfully.");
     }
+    // REPLACE REGISTERED FACE - ADMIN ONLY
+
+    @PutMapping(
+            value = "/{id}/face",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE
+    )
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<String> replaceFace(
+            @PathVariable Long id,
+            @RequestParam("image") MultipartFile image) {
+
+        studentService.replaceFace(id, image);
+
+        return ResponseEntity.ok(
+                "Student face replaced successfully."
+        );
+    }
 
     // UPLOAD PROFILE PICTURE - ADMIN ONLY
 

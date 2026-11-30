@@ -12,4 +12,7 @@ public interface FaceRecognitionService {
     String recognizeFace(
             MultipartFile image
     );
+
+    boolean replaceFace(String registrationNumber, MultipartFile image);
+
 }

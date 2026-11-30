@@ -294,6 +294,41 @@ public class StudentServiceImpl implements StudentService {
     }
 
     // ------------------------------------------------------------
+// REPLACE REGISTERED FACE - ADMIN ONLY AT CONTROLLER
+// ------------------------------------------------------------
+
+    @Override
+    @Transactional
+    public boolean replaceFace(Long studentId, MultipartFile image) {
+
+        validateImage(image);
+
+        Student student = findStudent(studentId);
+
+        String registrationNumber = student.getRegistrationNumber();
+
+        if (registrationNumber == null
+                || !registrationNumber.matches("[A-Za-z0-9_-]{1,64}")) {
+            throw badRequest("Invalid student registration number.");
+        }
+
+        boolean replaced = faceRecognitionService.replaceFace(
+                registrationNumber, image);
+
+        if (!replaced) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Face replacement failed. The existing registration was not confirmed as updated."
+            );
+        }
+
+        student.setFaceRegistered(true);
+        studentRepository.save(student);
+
+        return true;
+    }
+
+    // ------------------------------------------------------------
     // UPLOAD PROFILE PICTURE
     // ------------------------------------------------------------
 
