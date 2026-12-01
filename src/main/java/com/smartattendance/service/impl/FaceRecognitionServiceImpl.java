@@ -1,35 +1,38 @@
 
 package com.smartattendance.service.impl;
 
+import ai.onnxruntime.OrtException;
+
+import com.face.detection.FaceDetection;
+import com.face.detection.ScrfdFaceDetector;
+import com.face.recognition.ArcFaceEmbeddingService;
+import com.face.recognition.FaceEmbeddingStorageService;
+import com.smartattendance.entity.Student;
+import com.smartattendance.repository.StudentRepository;
 import com.smartattendance.service.FaceRecognitionService;
 
-import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ByteArrayResource;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import org.opencv.core.Core;
+import org.opencv.core.CvType;
+import org.opencv.core.Mat;
+import org.opencv.core.MatOfByte;
+import org.opencv.core.MatOfDouble;
+import org.opencv.imgcodecs.Imgcodecs;
+import org.opencv.imgproc.Imgproc;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
-import org.springframework.web.client.HttpStatusCodeException;
-import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
-import java.net.URI;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
-import org.springframework.http.HttpMethod;
 
 @Service
 @RequiredArgsConstructor
@@ -39,200 +42,93 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
     private static final Pattern STUDENT_ID_PATTERN =
             Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
-    private static final long MAX_IMAGE_SIZE =
-            5L * 1024 * 1024;
+    private static final long MAX_IMAGE_SIZE = 5L * 1024 * 1024;
 
-    private static final String FACE_API_KEY_HEADER =
-            "X-Face-API-Key";
+    private static final int MAX_IMAGE_DIMENSION = 1600;
 
-    private static final String REGISTER_ENDPOINT =
-            "/face/register";
+    private static final float MIN_DETECTION_CONFIDENCE = 0.50f;
 
-    private static final String RECOGNIZE_ENDPOINT =
-            "/face/recognize";
+    private static final float MIN_FACE_SIZE = 80.0f;
 
-    private final RestTemplate restTemplate;
+    private static final double MIN_BRIGHTNESS = 35.0;
+    private static final double MAX_BRIGHTNESS = 235.0;
 
-    private static final String REPLACE_ENDPOINT = "/face/replace";
+    private static final double MIN_BLUR_SCORE = 45.0;
 
+    private static final double RECOGNITION_THRESHOLD = 0.60;
 
-    private boolean isFaceValidationError(String code) {
+    private static final double AMBIGUITY_MARGIN = 0.02;
 
-        if (code == null) {
-            return false;
-        }
+    private final ScrfdFaceDetector faceDetector;
+    private final ArcFaceEmbeddingService embeddingService;
+    private final FaceEmbeddingStorageService embeddingStorageService;
+    private final StudentRepository studentRepository;
 
-        return switch (code) {
-            case "INVALID_IMAGE",
-                 "LOW_BRIGHTNESS",
-                 "HIGH_BRIGHTNESS",
-                 "NO_FACE",
-                 "MULTIPLE_FACES",
-                 "LOW_DETECTION_CONFIDENCE",
-                 "FACE_TOO_SMALL",
-                 "INVALID_FACE_REGION",
-                 "BLURRY_IMAGE",
-                 "EMBEDDING_FAILED",
-                 "INVALID_EMBEDDING",
-                 "IMAGE_SAVE_FAILED" -> true;
-
-            default -> false;
-        };
+    private record FaceInput(
+            Mat image,
+            FaceDetection detection
+    ) {
     }
 
-
-    @Value("${face.api.url:}")
-    private String faceApiUrl;
-
-    @Value("${face.api.key:}")
-    private String faceApiKey;
-
-    // =====================================================
-    // STARTUP CONFIGURATION VALIDATION
-    // =====================================================
-
-    @PostConstruct
-    public void validateFaceApiConfiguration() {
-
-        if (faceApiUrl == null || faceApiUrl.isBlank()) {
-            throw new IllegalStateException(
-                    "Face recognition API URL is not configured."
-            );
-        }
-
-        if (faceApiKey == null
-                || faceApiKey.isBlank()
-                || faceApiKey.trim().length() < 32) {
-
-            throw new IllegalStateException(
-                    "Face recognition API key is missing or invalid."
-            );
-        }
-
-        faceApiUrl = faceApiUrl.trim().replaceAll("/+$", "");
-        faceApiKey = faceApiKey.trim();
-
-        try {
-            URI uri = URI.create(faceApiUrl);
-
-            if (!("http".equalsIgnoreCase(uri.getScheme())
-                    || "https".equalsIgnoreCase(uri.getScheme()))
-                    || uri.getHost() == null
-                    || uri.getUserInfo() != null
-                    || uri.getQuery() != null
-                    || uri.getFragment() != null) {
-
-                throw new IllegalStateException(
-                        "Face recognition API URL is invalid."
-                );
-            }
-
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalStateException(
-                    "Face recognition API URL is invalid."
-            );
-        }
-
-        log.info("Face recognition API configuration validated.");
+    private record MatchResult(
+            String registrationNumber,
+            double similarity
+    ) {
     }
 
     // =====================================================
     // REGISTER FACE
     // =====================================================
 
-
     @Override
     public boolean registerFace(
             String registrationNumber,
-            MultipartFile image) {
+            MultipartFile image
+    ) {
 
         String studentId = normalizeStudentId(registrationNumber);
-        validateImagePresent(image);
+
+        Student student = findStudent(studentId);
+
+        if (Boolean.TRUE.equals(student.getFaceRegistered())
+                || !embeddingStorageService
+                        .getEmbeddings(student.getId()).isEmpty()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Face is already registered for this student."
+            );
+        }
+
+        FaceInput faceInput = decodeAndDetect(image);
 
         try {
-            MultiValueMap<String, Object> body =
-                    new LinkedMultiValueMap<>();
 
-            body.add("student_id", studentId);
-            body.add("image", createImagePart(image));
+            float[] embedding = generateEmbedding(faceInput);
 
-            HttpEntity<MultiValueMap<String, Object>> request =
-                    new HttpEntity<>(body, createHeaders());
+            embeddingStorageService.saveEmbedding(
+                    student.getId(),
+                    embedding
+            );
 
-            ResponseEntity<Map> response =
-                    restTemplate.postForEntity(
-                            getFaceApiUrl() + REGISTER_ENDPOINT,
-                            request,
-                            Map.class
-                    );
-
-            if (response.getBody() == null) {
-                throw faceServiceUnavailable();
-            }
-
-            Map<?, ?> responseBody = response.getBody();
-
-            if (!Boolean.TRUE.equals(responseBody.get("success"))) {
-
-                String code = getString(responseBody, "code");
-
-                logRegistrationFailure(responseBody);
-
-                if ("ALREADY_REGISTERED".equals(code)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.CONFLICT,
-                            "Face is already registered for this student."
-                    );
-                }
-
-                if (isFaceValidationError(code)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.UNPROCESSABLE_ENTITY,
-                            "Face image validation failed."
-                    );
-                }
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY,
-                        "Face registration failed."
-                );
-            }
-
-            String returnedStudentId =
-                    getString(responseBody, "studentId");
-
-            if (returnedStudentId == null
-                    || !studentId.equals(returnedStudentId.trim())) {
-                throw faceServiceUnavailable();
-            }
-
-            log.info("Face registration completed successfully.");
+            log.info(
+                    "Face registered successfully for student {}.",
+                    studentId
+            );
 
             return true;
 
-        } catch (ResponseStatusException ex) {
-            throw ex;
+        } catch (IllegalStateException ex) {
 
-        } catch (HttpStatusCodeException ex) {
-            logUpstreamHttpError("Face registration", ex);
-            throw faceServiceUnavailable();
-
-        } catch (ResourceAccessException ex) {
-            log.error(
-                    "Face registration service is unreachable: {}",
-                    ex.getClass().getSimpleName()
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    ex.getMessage()
             );
-            throw faceServiceUnavailable();
 
-        } catch (RestClientException ex) {
-            log.error(
-                    "Face registration request failed: {}",
-                    ex.getClass().getSimpleName()
-            );
-            throw faceServiceUnavailable();
+        } finally {
+            faceInput.image().release();
         }
     }
-
 
     // =====================================================
     // RECOGNIZE FACE
@@ -241,40 +137,58 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
     @Override
     public String recognizeFace(MultipartFile image) {
 
-        validateImagePresent(image);
+        FaceInput faceInput = decodeAndDetect(image);
 
         try {
-            MultiValueMap<String, Object> body =
-                    new LinkedMultiValueMap<>();
 
-            body.add("image", createImagePart(image));
+            float[] uploadedEmbedding = generateEmbedding(faceInput);
 
-            HttpEntity<MultiValueMap<String, Object>> request =
-                    new HttpEntity<>(body, createHeaders());
+            Map<String, List<float[]>> registeredEmbeddings =
+                    embeddingStorageService.getAllEmbeddings();
 
-            ResponseEntity<Map> response =
-                    restTemplate.postForEntity(
-                            getFaceApiUrl() + RECOGNIZE_ENDPOINT,
-                            request,
-                            Map.class
-                    );
+            if (registeredEmbeddings.isEmpty()) {
 
-            if (!response.getStatusCode().is2xxSuccessful()
-                    || response.getBody() == null) {
-
-                throw faceServiceUnavailable();
+                throw new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "No registered faces are available."
+                );
             }
 
-            Map<?, ?> responseBody = response.getBody();
+            List<MatchResult> matches = registeredEmbeddings.entrySet()
+                    .stream()
+                    .map(entry -> {
 
-            if (!Boolean.TRUE.equals(responseBody.get("success"))) {
+                        double bestSimilarity = entry.getValue()
+                                .stream()
+                                .mapToDouble(stored ->
+                                        cosineSimilarity(
+                                                uploadedEmbedding,
+                                                stored
+                                        )
+                                )
+                                .max()
+                                .orElse(-1.0);
 
-                String code = getString(responseBody, "code");
+                        return new MatchResult(
+                                entry.getKey(),
+                                bestSimilarity
+                        );
+                    })
+                    .sorted(
+                            Comparator.comparingDouble(
+                                    MatchResult::similarity
+                            ).reversed()
+                    )
+                    .toList();
 
-                log.warn(
-                        "Face recognition unsuccessful. Service code: {}",
-                        safeLogValue(code)
-                );
+            MatchResult bestMatch = matches.get(0);
+
+            double secondBestSimilarity =
+                    matches.size() > 1
+                            ? matches.get(1).similarity()
+                            : -1.0;
+
+            if (bestMatch.similarity() < RECOGNITION_THRESHOLD) {
 
                 throw new ResponseStatusException(
                         HttpStatus.UNAUTHORIZED,
@@ -282,278 +196,356 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
                 );
             }
 
-            String studentId =
-                    getString(responseBody, "studentId");
+            if (bestMatch.similarity() - secondBestSimilarity
+                    < AMBIGUITY_MARGIN) {
 
-            if (studentId == null) {
-                log.error(
-                        "Face recognition response did not contain a student identifier."
+                throw new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Face recognition result is ambiguous."
                 );
-
-                throw faceServiceUnavailable();
             }
 
-            studentId = studentId.trim();
-
-            if (!STUDENT_ID_PATTERN.matcher(studentId).matches()) {
-
-                log.error(
-                        "Face recognition returned an invalid student identifier."
-                );
-
-                throw faceServiceUnavailable();
-            }
-
-            return studentId;
-
-        } catch (ResponseStatusException ex) {
-
-            throw ex;
-
-        } catch (HttpStatusCodeException ex) {
-
-            logUpstreamHttpError(
-                    "Face recognition",
-                    ex
+            log.info(
+                    "Face recognized for student {} with similarity {}.",
+                    bestMatch.registrationNumber(),
+                    bestMatch.similarity()
             );
 
-            throw faceServiceUnavailable();
+            return bestMatch.registrationNumber();
 
-        } catch (ResourceAccessException ex) {
-
-            log.error(
-                    "Face recognition service is unreachable: {}",
-                    ex.getClass().getSimpleName()
-            );
-
-            throw faceServiceUnavailable();
-
-        } catch (RestClientException ex) {
-
-            log.error(
-                    "Face recognition request failed: {}",
-                    ex.getClass().getSimpleName()
-            );
-
-            throw faceServiceUnavailable();
+        } finally {
+            faceInput.image().release();
         }
     }
 
+    // =====================================================
+    // REPLACE FACE
+    // =====================================================
 
     @Override
     public boolean replaceFace(
             String registrationNumber,
-            MultipartFile image) {
+            MultipartFile image
+    ) {
 
         String studentId = normalizeStudentId(registrationNumber);
-        validateImagePresent(image);
+
+        Student student = findStudent(studentId);
+
+        List<float[]> existingEmbeddings =
+                embeddingStorageService.getEmbeddings(student.getId());
+
+        if (existingEmbeddings.isEmpty()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "No existing face registration was found."
+            );
+        }
+
+        FaceInput faceInput = decodeAndDetect(image);
 
         try {
-            MultiValueMap<String, Object> body =
-                    new LinkedMultiValueMap<>();
 
-            body.add("student_id", studentId);
-            body.add("image", createImagePart(image));
+            float[] newEmbedding = generateEmbedding(faceInput);
 
-            HttpEntity<MultiValueMap<String, Object>> request =
-                    new HttpEntity<>(body, createHeaders());
-
-            ResponseEntity<Map> response =
-                    restTemplate.exchange(
-                            getFaceApiUrl() + REPLACE_ENDPOINT,
-                            HttpMethod.PUT,
-                            request,
-                            Map.class
-                    );
-
-            if (response.getBody() == null) {
-                throw faceServiceUnavailable();
-            }
-
-            Map<?, ?> responseBody = response.getBody();
-
-            if (!Boolean.TRUE.equals(responseBody.get("success"))) {
-
-                String code = getString(responseBody, "code");
-
-                log.warn(
-                        "Face replacement failed. Code: {}",
-                        safeLogValue(code)
-                );
-
-                if ("FACE_NOT_REGISTERED".equals(code)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.NOT_FOUND,
-                            "No existing face registration was found."
-                    );
-                }
-
-                if (isFaceValidationError(code)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.UNPROCESSABLE_ENTITY,
-                            "Replacement face image validation failed."
-                    );
-                }
-
-                if ("ROLLBACK_FAILED".equals(code)) {
-                    throw new ResponseStatusException(
-                            HttpStatus.INTERNAL_SERVER_ERROR,
-                            "Face replacement failed. Storage requires verification."
-                    );
-                }
-
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_GATEWAY,
-                        "Face replacement failed."
-                );
-            }
-
-            String returnedStudentId =
-                    getString(responseBody, "studentId");
-
-            if (returnedStudentId == null
-                    || !studentId.equals(returnedStudentId.trim())) {
-                throw faceServiceUnavailable();
-            }
+            embeddingStorageService.replaceEmbeddings(
+                    student.getId(),
+                    newEmbedding
+            );
 
             log.info(
-                    "Face replacement completed for student {}.",
+                    "Face replaced successfully for student {}.",
                     studentId
             );
 
             return true;
 
-        } catch (ResponseStatusException ex) {
-            throw ex;
-
-        } catch (HttpStatusCodeException ex) {
-            logUpstreamHttpError("Face replacement", ex);
-            throw faceServiceUnavailable();
-
-        } catch (ResourceAccessException ex) {
-            log.error(
-                    "Face replacement service is unreachable: {}",
-                    ex.getClass().getSimpleName()
-            );
-            throw faceServiceUnavailable();
-
-        } catch (RestClientException ex) {
-            log.error(
-                    "Face replacement request failed: {}",
-                    ex.getClass().getSimpleName()
-            );
-            throw faceServiceUnavailable();
+        } finally {
+            faceInput.image().release();
         }
     }
 
-
     // =====================================================
-    // COMMON REQUEST HEADERS
-    // =====================================================
-
-    private HttpHeaders createHeaders() {
-
-        HttpHeaders headers = new HttpHeaders();
-
-        headers.setContentType(
-                MediaType.MULTIPART_FORM_DATA
-        );
-
-        headers.setAccept(
-                List.of(MediaType.APPLICATION_JSON)
-        );
-
-        headers.set(
-                FACE_API_KEY_HEADER,
-                getFaceApiKey()
-        );
-
-        return headers;
-    }
-
-    // =====================================================
-    // IMAGE MULTIPART RESOURCE
+    // IMAGE DECODING AND FACE DETECTION
     // =====================================================
 
-    private HttpEntity<ByteArrayResource> createImagePart(
-            MultipartFile image) {
+    private FaceInput decodeAndDetect(MultipartFile image) {
 
-        String contentType = image.getContentType();
+        validateImage(image);
 
-        if (contentType == null
-                || (!MediaType.IMAGE_JPEG_VALUE.equalsIgnoreCase(contentType)
-                && !MediaType.IMAGE_PNG_VALUE.equalsIgnoreCase(contentType))) {
-
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Only JPEG and PNG images are supported."
-            );
-        }
+        MatOfByte imageBytes = null;
+        Mat decodedImage = null;
 
         try {
-            byte[] imageBytes = image.getBytes();
 
-            if (imageBytes.length == 0) {
+            imageBytes = new MatOfByte(image.getBytes());
+
+            decodedImage = Imgcodecs.imdecode(
+                    imageBytes,
+                    Imgcodecs.IMREAD_COLOR
+            );
+
+            if (decodedImage.empty()) {
 
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
-                        "Image file is empty."
+                        "Invalid or unsupported image file."
                 );
             }
 
-            if (imageBytes.length > MAX_IMAGE_SIZE) {
+            if (decodedImage.cols() > MAX_IMAGE_DIMENSION
+                    || decodedImage.rows() > MAX_IMAGE_DIMENSION) {
 
                 throw new ResponseStatusException(
-                        HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Image must not exceed 5 MB."
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Image dimensions must not exceed 1600 pixels."
                 );
             }
 
-            String filename =
-                    MediaType.IMAGE_JPEG_VALUE.equalsIgnoreCase(contentType)
-                            ? "face-upload.jpg"
-                            : "face-upload.png";
+            List<FaceDetection> detections =
+                    faceDetector.detect(decodedImage);
 
-            ByteArrayResource resource =
-                    new ByteArrayResource(imageBytes) {
+            if (detections.isEmpty()) {
 
-                        @Override
-                        public String getFilename() {
-                            return filename;
-                        }
-                    };
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "No face was detected in the image."
+                );
+            }
 
-            HttpHeaders partHeaders = new HttpHeaders();
+            if (detections.size() > 1) {
 
-            partHeaders.setContentType(
-                    MediaType.parseMediaType(contentType)
-            );
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Multiple faces detected. Use an image containing one face."
+                );
+            }
 
-            partHeaders.setContentDispositionFormData(
-                    "image",
-                    filename
-            );
+            FaceDetection detection = detections.get(0);
 
-            return new HttpEntity<>(
-                    resource,
-                    partHeaders
+            validateFaceQuality(decodedImage, detection);
+
+            Mat resultImage = decodedImage;
+            decodedImage = null;
+
+            return new FaceInput(resultImage, detection);
+
+        } catch (ResponseStatusException ex) {
+
+            throw ex;
+
+        } catch (OrtException ex) {
+
+            log.error("SCRFD face detection failed.", ex);
+
+            throw new ResponseStatusException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Face detection failed."
             );
 
         } catch (IOException ex) {
-
-            log.warn(
-                    "Unable to read uploaded face image."
-            );
 
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Unable to read uploaded image."
             );
+
+        } finally {
+
+            if (imageBytes != null) {
+                imageBytes.release();
+            }
+
+            if (decodedImage != null) {
+                decodedImage.release();
+            }
         }
     }
 
     // =====================================================
-    // STUDENT ID VALIDATION
+    // FACE QUALITY VALIDATION
+    // =====================================================
+
+    private void validateFaceQuality(
+            Mat image,
+            FaceDetection detection
+    ) {
+
+        if (detection.confidence() < MIN_DETECTION_CONFIDENCE) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Face detection confidence is too low."
+            );
+        }
+
+        if (detection.width() < MIN_FACE_SIZE
+                || detection.height() < MIN_FACE_SIZE) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "Face is too small."
+            );
+        }
+
+        Mat gray = new Mat();
+        Mat laplacian = new Mat();
+        MatOfDouble mean = new MatOfDouble();
+        MatOfDouble standardDeviation = new MatOfDouble();
+
+        try {
+
+            Imgproc.cvtColor(
+                    image,
+                    gray,
+                    Imgproc.COLOR_BGR2GRAY
+            );
+
+            double brightness = Core.mean(gray).val[0];
+
+            if (brightness < MIN_BRIGHTNESS) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Image is too dark."
+                );
+            }
+
+            if (brightness > MAX_BRIGHTNESS) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Image is too bright."
+                );
+            }
+
+            Imgproc.Laplacian(
+                    gray,
+                    laplacian,
+                    CvType.CV_64F
+            );
+
+            Core.meanStdDev(
+                    laplacian,
+                    mean,
+                    standardDeviation
+            );
+
+            double blurScore =
+                    Math.pow(standardDeviation.get(0, 0)[0], 2);
+
+            if (blurScore < MIN_BLUR_SCORE) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "Image is blurry. Please upload a clearer image."
+                );
+            }
+
+        } finally {
+
+            gray.release();
+            laplacian.release();
+            mean.release();
+            standardDeviation.release();
+        }
+    }
+
+    // =====================================================
+    // EMBEDDING GENERATION
+    // =====================================================
+
+    private float[] generateEmbedding(FaceInput faceInput) {
+
+        try {
+
+            float[] embedding = embeddingService.generateEmbedding(
+                    faceInput.image(),
+                    faceInput.detection()
+            );
+
+            if (embedding == null || embedding.length != 512) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.INTERNAL_SERVER_ERROR,
+                        "Invalid face embedding generated."
+                );
+            }
+
+            return embedding;
+
+        } catch (OrtException ex) {
+
+            log.error("ArcFace embedding generation failed.", ex);
+
+            throw new ResponseStatusException(
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Face embedding generation failed."
+            );
+        }
+    }
+
+    // =====================================================
+    // COSINE SIMILARITY
+    // =====================================================
+
+    private double cosineSimilarity(
+            float[] first,
+            float[] second
+    ) {
+
+        if (first == null
+                || second == null
+                || first.length != 512
+                || second.length != 512) {
+
+            return -1.0;
+        }
+
+        double dotProduct = 0.0;
+        double firstNorm = 0.0;
+        double secondNorm = 0.0;
+
+        for (int i = 0; i < first.length; i++) {
+
+            if (!Float.isFinite(first[i])
+                    || !Float.isFinite(second[i])) {
+
+                return -1.0;
+            }
+
+            dotProduct += (double) first[i] * second[i];
+
+            firstNorm += (double) first[i] * first[i];
+
+            secondNorm += (double) second[i] * second[i];
+        }
+
+        if (firstNorm <= 0.0 || secondNorm <= 0.0) {
+            return -1.0;
+        }
+
+        return dotProduct /
+                (Math.sqrt(firstNorm) * Math.sqrt(secondNorm));
+    }
+
+    // =====================================================
+    // STUDENT LOOKUP
+    // =====================================================
+
+    private Student findStudent(String registrationNumber) {
+
+        return studentRepository
+                .findByRegistrationNumber(registrationNumber)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Student not found."
+                ));
+    }
+
+    // =====================================================
+    // REGISTRATION NUMBER VALIDATION
     // =====================================================
 
     private String normalizeStudentId(String registrationNumber) {
@@ -583,7 +575,7 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
     // IMAGE VALIDATION
     // =====================================================
 
-    private void validateImagePresent(MultipartFile image) {
+    private void validateImage(MultipartFile image) {
 
         if (image == null || image.isEmpty()) {
 
@@ -600,110 +592,17 @@ public class FaceRecognitionServiceImpl implements FaceRecognitionService {
                     "Image must not exceed 5 MB."
             );
         }
-    }
 
-    // =====================================================
-    // FACE API URL
-    // =====================================================
+        String contentType = image.getContentType();
 
-    private String getFaceApiUrl() {
+        if (contentType == null
+                || (!MediaType.IMAGE_JPEG_VALUE.equalsIgnoreCase(contentType)
+                && !MediaType.IMAGE_PNG_VALUE.equalsIgnoreCase(contentType))) {
 
-        if (faceApiUrl == null || faceApiUrl.isBlank()) {
-
-            throw new IllegalStateException(
-                    "Face recognition API URL is not configured."
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Only JPEG and PNG images are supported."
             );
         }
-
-        return faceApiUrl;
-    }
-
-    // =====================================================
-    // FACE API KEY
-    // =====================================================
-
-    private String getFaceApiKey() {
-
-        if (faceApiKey == null
-                || faceApiKey.isBlank()
-                || faceApiKey.length() < 32) {
-
-            throw new IllegalStateException(
-                    "Face recognition API key is not configured correctly."
-            );
-        }
-
-        return faceApiKey;
-    }
-
-    // =====================================================
-    // RESPONSE HELPERS
-    // =====================================================
-
-    private String getString(
-            Map<?, ?> responseBody,
-            String key) {
-
-        Object value = responseBody.get(key);
-
-        if (value instanceof String stringValue
-                && !stringValue.isBlank()) {
-
-            return stringValue;
-        }
-
-        return null;
-    }
-
-    private void logRegistrationFailure(Map<?, ?> responseBody) {
-
-        String code = getString(responseBody, "code");
-        String message = getString(responseBody, "message");
-
-        log.warn(
-                "Face registration unsuccessful. Code: {}, Message: {}",
-                safeLogValue(code),
-                safeLogValue(message)
-        );
-    }
-
-    private void logUpstreamHttpError(
-            String operation,
-            HttpStatusCodeException ex) {
-
-        log.error(
-                "{} API returned HTTP status {}.",
-                operation,
-                ex.getStatusCode().value()
-        );
-    }
-
-    private String safeLogValue(String value) {
-
-        if (value == null) {
-            return "N/A";
-        }
-
-        String sanitized = value
-                .replaceAll("[\\r\\n\\t]", " ")
-                .replaceAll("[\\p{Cntrl}]", "");
-
-        if (sanitized.length() > 120) {
-            sanitized = sanitized.substring(0, 120);
-        }
-
-        return sanitized;
-    }
-
-    // =====================================================
-    // GENERIC UPSTREAM ERROR
-    // =====================================================
-
-    private ResponseStatusException faceServiceUnavailable() {
-
-        return new ResponseStatusException(
-                HttpStatus.BAD_GATEWAY,
-                "Face recognition service is currently unavailable."
-        );
     }
 }
