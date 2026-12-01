@@ -821,4 +821,4 @@ git push origin feature/my-change
 
 ## License
 
-No license is declared in the repository metadata inspected for this README. Add a license file if you intend to grant permissions for reuse, modification, or distribution.
+No license is declared in the repository.
