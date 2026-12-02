@@ -3,17 +3,20 @@ package com.smartattendance.face.recognition;
 
 import com.face.recognition.FaceEmbeddingStorageService;
 import com.smartattendance.entity.Student;
+import com.smartattendance.repository.StudentFaceEmbeddingRepository;
 import com.smartattendance.repository.StudentRepository;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest
+@Transactional
 class FaceEmbeddingStorageServiceTest {
 
     @Autowired
@@ -22,16 +25,34 @@ class FaceEmbeddingStorageServiceTest {
     @Autowired
     private StudentRepository studentRepository;
 
+    @Autowired
+    private StudentFaceEmbeddingRepository embeddingRepository;
+
     @Test
     void shouldSaveAndRetrieveEmbeddingFromDatabase() {
 
+        // Find a student who can accept another embedding.
         Student student = studentRepository.findAll()
                 .stream()
+                .filter(s ->
+                        embeddingRepository.countByStudent_Id(s.getId()) < 10
+                )
                 .findFirst()
                 .orElseThrow(() ->
-                        new IllegalStateException("No students found.")
+                        new IllegalStateException(
+                                "No student available for another face embedding."
+                        )
                 );
 
+        Long studentId = student.getId();
+
+        // Record existing embeddings before saving.
+        List<float[]> existing =
+                storageService.getEmbeddings(studentId);
+
+        int initialCount = existing.size();
+
+        // Generate a normalized 512-dimensional embedding.
         float[] original = new float[512];
 
         double norm = 0.0;
@@ -47,16 +68,24 @@ class FaceEmbeddingStorageServiceTest {
             original[i] /= (float) norm;
         }
 
-        storageService.saveEmbedding(student.getId(), original);
+        // Save the embedding.
+        storageService.saveEmbedding(studentId, original);
 
+        // Retrieve all embeddings for this student.
         List<float[]> retrieved =
-                storageService.getEmbeddings(student.getId());
+                storageService.getEmbeddings(studentId);
 
-        assertEquals(1, retrieved.size());
-        assertEquals(512, retrieved.get(0).length);
+        // Exactly one embedding should have been added.
+        assertEquals(initialCount + 1, retrieved.size());
+
+        // Verify the newly added embedding.
+        float[] savedEmbedding =
+                retrieved.get(retrieved.size() - 1);
+
+        assertEquals(512, savedEmbedding.length);
 
         for (int i = 0; i < 512; i++) {
-            assertEquals(original[i], retrieved.get(0)[i], 0.0f);
+            assertEquals(original[i], savedEmbedding[i], 0.0f);
         }
     }
 }
