@@ -1,10 +1,10 @@
 # Smart Attendance Backend
 
-A Java 21 and Spring Boot REST API for the Smart Attendance application. This service manages users, authentication, authorization, students, teachers, courses, enrollments, attendance records and sessions, profile-picture uploads, face-recognition service integration, dashboards, and attendance email reports.
+A Java 21 and Spring Boot REST API for the Smart Attendance application. This service manages users, authentication, authorization, students, teachers, courses, enrollments, attendance records and sessions, profile-picture uploads, in-process ONNX face recognition, dashboards, and attendance email reports.
 
 **Repository:** https://github.com/nagendrakalivarapu/attendance-backend
 
-> This repository contains the Spring Boot backend only. Facial recognition inference is delegated to a separately configured face-recognition HTTP service; the backend communicates with it through `FaceRecognitionServiceImpl`.
+This repository contains the Spring Boot backend, including face detection and recognition inference using InsightFace buffalo_l ONNX models through ONNX Runtime Java and OpenCV.
 
 ---
 
@@ -59,18 +59,17 @@ A Java 21 and Spring Boot REST API for the Smart Attendance application. This se
 - Attendance dashboard and reporting functionality.
 - Preview and send attendance email reports.
 
-### Face service integration
-- Register a student's face.
-- Replace an already registered face.
-- Submit an image for recognition during attendance.
-- Authenticate backend-to-face-service requests with a shared API key.
-- Handle upstream validation errors and service availability errors.
+### Face recognition
+- Run SCRFD face detection and ArcFace embedding generation inside Spring Boot.
+- Register and replace a student's face embedding in MySQL.
+- Recognize a submitted face during attendance without a separate Python service.
+- Validate image dimensions, face count, detection confidence, brightness and blur before generating embeddings.
 
 ---
 
 ## Architecture
 
-This repository is the application backend. Its main dependencies are MySQL and a separate face-recognition service.
+This repository is the complete application backend. Face recognition runs in-process; the main runtime dependencies include MySQL and the InsightFace ONNX model files.
 
 ```mermaid
 flowchart LR
@@ -78,14 +77,14 @@ flowchart LR
     API[Spring Boot REST API]
     SEC[Spring Security + JWT]
     DB[(MySQL)]
-    FACE[Face Recognition HTTP Service]
+    ONNX[SCRFD + ArcFace ONNX Runtime]
     FILES[Local Profile Picture Storage]
     MAIL[SMTP Email Provider]
 
     UI -->|HTTPS / JSON / multipart| API
     API --> SEC
     API -->|Spring Data JPA / Hibernate| DB
-    API -->|HTTP multipart + X-Face-API-Key| FACE
+    API -->|OpenCV + ONNX Runtime| ONNX
     API --> FILES
     API -->|SMTP| MAIL
 ```
@@ -98,11 +97,11 @@ flowchart LR
 | Spring Security | Authentication, authorization, stateless request security |
 | JWT service and filter | Token creation, validation, request authentication |
 | MySQL | Users, academic records, enrollments, attendance, token revocation and related data |
-| Face-recognition service | Face registration, replacement and recognition operations |
+| ONNX Runtime Java + OpenCV | Face detection, alignment, embedding generation and recognition |
 | SMTP provider | OTP and attendance email delivery |
 | Local filesystem | Uploaded profile pictures |
 
-The face-recognition service is configured through `FACE_API_URL` and `FACE_API_KEY`. Its implementation and model runtime are not part of this repository.
+Face detection and recognition execute inside the Spring Boot process. The ONNX model weights are external runtime assets and are not committed to this repository.
 
 ---
 
@@ -194,7 +193,7 @@ Install the following:
 | MySQL | A supported MySQL server |
 | Git | To clone the repository |
 | Maven | Optional when using the included Maven Wrapper |
-| Face service | A separately running service compatible with the backend's face API contract |
+| Face models | InsightFace buffalo_l ONNX model weights placed at the configured model paths |
 | SMTP account | Required for OTP and email delivery |
 
 Check Java:
@@ -223,7 +222,6 @@ The application reads configuration from `src/main/resources/application.propert
 |---|---|---|
 | `DB_PASSWORD` | MySQL password | Set to the password for the selected MySQL account |
 | `JWT_SECRET` | JWT signing secret | Required; at least 32 bytes |
-| `FACE_API_KEY` | Shared backend/face-service key | Required; at least 32 characters |
 | `ADMIN_EMAIL` | Initial administrator email | Required |
 | `ADMIN_PASSWORD` | Initial administrator password | Required; at least 12 characters |
 
@@ -236,7 +234,6 @@ The application reads configuration from `src/main/resources/application.propert
 | `DB_USERNAME` | `root` | MySQL username |
 | `JWT_EXPIRATION` | `86400000` | JWT lifetime in milliseconds (24 hours by default) |
 | `FRONTEND_URL` | `http://localhost:5173` | Allowed browser origin |
-| `FACE_API_URL` | `http://127.0.0.1:8000` | Face-recognition service base URL |
 | `ADMIN_NAME` | No default in the property file | Initial administrator display name; required by initializer |
 | `MAIL_HOST` | `smtp.gmail.com` | SMTP hostname |
 | `MAIL_PORT` | `587` | SMTP port |
@@ -263,8 +260,8 @@ export JWT_EXPIRATION=86400000
 
 export FRONTEND_URL='http://localhost:5173'
 
-export FACE_API_URL='http://127.0.0.1:8000'
-export FACE_API_KEY='replace_with_a_random_shared_key_of_at_least_32_characters'
+export FACE_DETECTION_MODEL_PATH='models/buffalo_l/det_10g.onnx'
+export FACE_RECOGNITION_MODEL_PATH='models/buffalo_l/w600k_r50.onnx'
 
 export ADMIN_NAME='Primary Administrator'
 export ADMIN_EMAIL='admin@example.com'
@@ -276,7 +273,7 @@ export MAIL_USERNAME='your-smtp-account@example.com'
 export MAIL_PASSWORD='your-smtp-provider-app-password'
 ```
 
-Use the same `FACE_API_KEY` value in the separate face service. Do not use the example values in a real deployment.
+Place the matching InsightFace buffalo_l model files at the configured paths before starting Spring Boot. Keep model binaries out of Git; provision them from trusted storage during deployment.
 
 For persistent configuration, use your operating system's environment management or the hosting platform's secret/environment-variable settings. Do not commit a file containing real values.
 
@@ -319,11 +316,9 @@ cd attendance-backend
 
 Make sure MySQL is running and that the configured database and credentials are usable.
 
-### 3. Start the face-recognition service
+### 3. Provision the ONNX models
 
-The backend validates the face API URL and requires a non-empty face API key of at least 32 characters during startup. Start the compatible face service and configure the same key on both services before launching this backend.
-
-The separate face service must provide the operations expected by this backend, including registration, recognition and replacement routes.
+Place `det_10g.onnx` and `w600k_r50.onnx` in `models/buffalo_l/`, or set `FACE_DETECTION_MODEL_PATH` and `FACE_RECOGNITION_MODEL_PATH` to their actual locations. The application fails fast if either model is missing or unreadable.
 
 ### 4. Set environment variables
 
@@ -599,39 +594,30 @@ Both endpoints accept an `AttendanceEmailRequest`. SMTP must be configured to se
 
 ## Face-recognition integration
 
-The backend does not itself run the face model. It delegates face operations to the configured face service.
+Face recognition runs inside Spring Boot. `FaceRecognitionServiceImpl` decodes the uploaded image with OpenCV, detects one face with SCRFD, validates image/face quality, aligns the face and generates a 512-dimensional ArcFace embedding using ONNX Runtime Java. Embeddings are stored in the `student_face_embeddings` MySQL table.
 
-Configuration:
+### Model files
 
-- `FACE_API_URL`: base URL of the face service (default `http://127.0.0.1:8000`).
-- `FACE_API_KEY`: shared secret, required and at least 32 characters.
-- Header: `X-Face-API-Key`.
+The default model paths are:
 
-The backend's `FaceRecognitionServiceImpl` sends multipart image requests to these upstream routes:
+- Detection: `models/buffalo_l/det_10g.onnx` (`FACE_DETECTION_MODEL_PATH`)
+- Recognition: `models/buffalo_l/w600k_r50.onnx` (`FACE_RECOGNITION_MODEL_PATH`)
 
-| Operation | Upstream method and path |
-|---|---|
-| Register face | POST `/face/register` |
-| Recognize face | POST `/face/recognize` |
-| Replace face | PUT `/face/replace` |
-
-It validates service configuration at startup, validates student identifiers and uploaded images, checks upstream success responses, and maps relevant upstream failures to application HTTP errors.
+The weights are not tracked in Git. Provision the genuine model files separately and ensure the backend runtime can read them. Both paths can be overridden with environment variables. Do not use untrusted model files.
 
 ### Face workflow
 
 1. An authorized request reaches the Spring Boot controller.
 2. Spring Security checks the user's JWT and role.
-3. The backend validates the student and image request.
-4. The backend sends the image and student identifier (for registration/replacement) to the configured face service.
-5. The backend includes the shared internal API key.
-6. The face service performs the face operation and returns a structured response.
-7. The backend checks the response and returns an application-level result.
+3. The backend validates the student and uploaded image.
+4. OpenCV decodes the image and SCRFD detects exactly one face.
+5. The backend validates face confidence, size, brightness and blur.
+6. ArcFace generates a normalized 512-value embedding through ONNX Runtime Java.
+7. The embedding is persisted in MySQL or compared against registered embeddings during attendance.
 
 ### Face authorization
 
-The student controller explicitly marks both face registration and replacement as administrator-only. Students and teachers cannot invoke those controller operations under the declared role rules.
-
-The shared face API key authenticates the backend service to the upstream face API. It does not replace end-user authentication or administrator authorization.
+The student controller explicitly marks both face registration and replacement as administrator-only. Students and teachers cannot invoke those controller operations under the declared role rules. The attendance service also checks the recognized registration number against the authenticated student before recording attendance.
 
 ---
 
@@ -643,7 +629,7 @@ A teacher can start a session for a course and close it when attendance collecti
 
 The session endpoints are declared in `AttendanceSessionController`; the business logic is in `AttendanceSessionServiceImpl`.
 
-For face-based attendance, the attendance controller calls the face-recognition service to identify the submitted face, then passes the recognized identifier and authenticated context to the attendance service. The backend—not the face service alone—must decide whether the authenticated student may be credited with attendance.
+For face-based attendance, the attendance controller invokes the in-process face-recognition implementation to identify the submitted face, then passes the recognized identifier and authenticated context to the attendance service. The backend—not the face service alone—must decide whether the authenticated student may be credited with attendance.
 
 ---
 
@@ -704,15 +690,14 @@ The project includes Spring Boot Test and Spring Security Test dependencies. The
 
 ## Production deployment
 
-1. Provision a MySQL database and a separate face-recognition service.
+1. Provision a MySQL database and the two InsightFace buffalo_l ONNX model files.
 2. Configure all required environment variables in the hosting platform's secret manager.
-3. Use a strong, unique JWT signing secret and a separate strong face-service API key.
+3. Use a strong, unique JWT signing secret.
 4. Set `DB_URL` to the production database.
-5. Set `FACE_API_URL` to a network-reachable face-service URL.
-6. Configure the same `FACE_API_KEY` on the backend and face service.
-7. Set `FRONTEND_URL` to the exact deployed frontend origin.
-8. Configure SMTP credentials if OTP and attendance email functionality is required.
-9. Activate the production profile:
+5. Set `FACE_DETECTION_MODEL_PATH` and `FACE_RECOGNITION_MODEL_PATH` to readable model files on the runtime filesystem.
+6. Set `FRONTEND_URL` to the exact deployed frontend origin.
+7. Configure SMTP credentials if OTP and attendance email functionality is required.
+8. Activate the production profile:
 
    ```bash
    export SPRING_PROFILES_ACTIVE=prod
@@ -729,9 +714,8 @@ The project includes Spring Boot Test and Spring Security Test dependencies. The
 
 - The `prod` profile currently sets `app.cookie.secure` to `true`. The application also exposes cookie-related configuration properties; verify the active authentication transport and cookie behavior when changing authentication architecture.
 - The backend uses stateless JWT security and the current authentication controller returns the JWT in the login/OTP response body. Do not assume that secure-cookie settings alone change the authentication transport.
-- The backend's face service URL must be reachable from the backend runtime. A localhost URL will refer to the backend container/host itself, not another deployed service.
+- The ONNX model files must be present and readable at startup; a local filesystem path must refer to files inside the backend runtime/container.
 - Local profile-picture storage must be persisted across deploys.
-- The external face service must also retain its own biometric data and model files persistently.
 - Configure database backups, monitoring, TLS, and appropriate network access controls.
 - Consider schema migrations rather than using automatic Hibernate schema updates for managed production data.
 
@@ -744,7 +728,6 @@ The project includes Spring Boot Test and Spring Security Test dependencies. The
 Verify that all required environment variables are set in the same process environment that launches Spring Boot:
 
 - `JWT_SECRET`
-- `FACE_API_KEY`
 - `ADMIN_NAME`
 - `ADMIN_EMAIL`
 - `ADMIN_PASSWORD`
@@ -758,12 +741,12 @@ The initial administrator password must be at least 12 characters. The face API 
 - Check `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD`.
 - Confirm the database user can connect from the backend host.
 
-### Face service is unavailable
+### Face recognition fails to initialize
 
-- Confirm the face service is running.
-- Check `FACE_API_URL` and its network reachability from the backend.
-- Ensure the backend and face service have the same `FACE_API_KEY`.
-- Check upstream service logs and the backend logs for connectivity or HTTP errors.
+- Confirm both ONNX files exist at the configured paths.
+- Check `FACE_DETECTION_MODEL_PATH` and `FACE_RECOGNITION_MODEL_PATH`.
+- Ensure the backend process can read both files and has enough memory for ONNX Runtime and OpenCV.
+- Review backend startup logs for model-loading errors.
 
 ### Browser reports a CORS error
 
@@ -788,8 +771,7 @@ The current resource handler uses local filesystem storage. If the host uses eph
 
 - Never commit real passwords, API keys, JWT secrets, SMTP credentials, or production connection strings.
 - Use a JWT secret with at least 32 bytes and protect it as a production secret.
-- Keep `FACE_API_KEY` private and share it only between trusted services.
-- Expose the face API only through the intended trusted network path; do not treat the internal key as a substitute for role checks in Spring Boot.
+- Keep ONNX model files in trusted storage and verify their provenance.
 - Use HTTPS in production.
 - Keep CORS restricted to trusted frontend origins.
 - Keep the administrator bootstrap password private. The initializer does not overwrite an existing administrator account.
