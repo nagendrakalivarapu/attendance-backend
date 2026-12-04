@@ -8,6 +8,7 @@ import com.smartattendance.enums.UserRole;
 import com.smartattendance.repository.AttendanceRepository;
 import com.smartattendance.repository.EnrollmentRepository;
 import com.smartattendance.repository.StudentRepository;
+import com.smartattendance.repository.StudentFaceEmbeddingRepository;
 import com.smartattendance.repository.UserRepository;
 import com.smartattendance.service.FaceRecognitionService;
 import com.smartattendance.service.StudentService;
@@ -46,6 +47,7 @@ public class StudentServiceImpl implements StudentService {
             Set.of("image/jpeg", "image/png", "image/webp");
 
     private final StudentRepository studentRepository;
+    private final StudentFaceEmbeddingRepository studentFaceEmbeddingRepository;
     private final UserRepository userRepository;
     private final AttendanceRepository attendanceRepository;
     private final EnrollmentRepository enrollmentRepository;
@@ -239,12 +241,12 @@ public class StudentServiceImpl implements StudentService {
 
         Student student = findStudent(id);
 
-        String registrationNumber = student.getRegistrationNumber();
         String profilePicture = student.getProfilePicture();
         User user = student.getUser();
 
         attendanceRepository.deleteByStudentId(id);
         enrollmentRepository.deleteByStudentId(id);
+        studentFaceEmbeddingRepository.deleteAllByStudent_Id(id);
 
         studentRepository.delete(student);
 
@@ -252,9 +254,7 @@ public class StudentServiceImpl implements StudentService {
             userRepository.delete(user);
         }
 
-        // File cleanup is best-effort. It must never delete arbitrary
-        // filesystem paths obtained from database values.
-        deleteFaceFiles(registrationNumber);
+        // Profile-picture cleanup is best-effort and restricted to stored filenames.
         deleteProfilePicture(profilePicture);
     }
 
@@ -505,22 +505,6 @@ public class StudentServiceImpl implements StudentService {
     // ------------------------------------------------------------
     // FILE CLEANUP
     // ------------------------------------------------------------
-
-    private void deleteFaceFiles(String registrationNumber) {
-
-        if (registrationNumber == null
-                || !registrationNumber.matches("[A-Za-z0-9_-]{1,64}")) {
-            return;
-        }
-
-        deleteFileQuietly(Paths.get(
-                "face-recognition-api", "embeddings",
-                registrationNumber + ".npy"));
-
-        deleteFileQuietly(Paths.get(
-                "face-recognition-api", "uploads",
-                registrationNumber + ".jpg"));
-    }
 
     private void deleteProfilePicture(String storedPath) {
 
