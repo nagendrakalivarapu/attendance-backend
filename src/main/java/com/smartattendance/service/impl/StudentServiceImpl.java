@@ -277,6 +277,7 @@ public class StudentServiceImpl implements StudentService {
             throw badRequest("Invalid student registration number.");
         }
 
+        // First register the face successfully.
         boolean registered = faceRecognitionService.registerFace(
                 registrationNumber, image);
 
@@ -286,6 +287,9 @@ public class StudentServiceImpl implements StudentService {
                     "Face registration failed. Ensure the image contains "
                             + "exactly one face.");
         }
+
+        // Save the same uploaded image as the student's profile picture.
+        uploadProfilePicture(studentId, image);
 
         student.setFaceRegistered(true);
         studentRepository.save(student);
@@ -321,6 +325,9 @@ public class StudentServiceImpl implements StudentService {
                     "Face replacement failed. The existing registration was not confirmed as updated."
             );
         }
+
+        // Update the student's profile picture with the replacement face image.
+        uploadProfilePicture(studentId, image);
 
         student.setFaceRegistered(true);
         studentRepository.save(student);
@@ -365,7 +372,7 @@ public class StudentServiceImpl implements StudentService {
 
             String oldPicture = student.getProfilePicture();
 
-            student.setProfilePicture(newFile.toString());
+            student.setProfilePicture(filename);
 
             studentRepository.saveAndFlush(student);
 
@@ -526,14 +533,23 @@ public class StudentServiceImpl implements StudentService {
                 .normalize();
 
         try {
-            Path file = Paths.get(storedPath)
-                    .toAbsolutePath()
-                    .normalize();
+            // Database now stores only the filename.
+            Path fileName = Paths.get(storedPath);
+
+            // Reject paths and directory traversal attempts.
+            if (fileName.isAbsolute()
+                    || fileName.getNameCount() != 1
+                    || !fileName.getFileName().toString().equals(storedPath)) {
+                return;
+            }
+
+            Path file = uploadDirectory.resolve(fileName).normalize();
 
             if (file.startsWith(uploadDirectory)
                     && !file.equals(uploadDirectory)) {
                 Files.deleteIfExists(file);
             }
+
         } catch (Exception ex) {
             // Best-effort cleanup; do not expose filesystem paths.
         }
