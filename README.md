@@ -629,7 +629,7 @@ A teacher can start a session for a course and close it when attendance collecti
 
 The session endpoints are declared in `AttendanceSessionController`; the business logic is in `AttendanceSessionServiceImpl`.
 
-For face-based attendance, the attendance controller invokes the in-process face-recognition implementation to identify the submitted face, then passes the recognized identifier and authenticated context to the attendance service. The backend—not the face service alone—must decide whether the authenticated student may be credited with attendance.
+For face-based attendance, the attendance controller invokes the in-process face-recognition implementation to identify the submitted face, then passes the recognized identifier and authenticated context to the attendance service. The attendance service must decide whether the authenticated student may be credited with attendance.
 
 ---
 
