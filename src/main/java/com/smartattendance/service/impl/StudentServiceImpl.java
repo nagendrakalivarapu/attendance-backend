@@ -5,10 +5,7 @@ import com.smartattendance.dto.response.StudentResponse;
 import com.smartattendance.entity.Student;
 import com.smartattendance.entity.User;
 import com.smartattendance.enums.UserRole;
-import com.smartattendance.repository.AttendanceRepository;
-import com.smartattendance.repository.EnrollmentRepository;
-import com.smartattendance.repository.StudentRepository;
-import com.smartattendance.repository.UserRepository;
+import com.smartattendance.repository.*;
 import com.smartattendance.service.FaceRecognitionService;
 import com.smartattendance.service.StudentService;
 import javax.imageio.ImageIO;
@@ -51,6 +48,7 @@ public class StudentServiceImpl implements StudentService {
     private final EnrollmentRepository enrollmentRepository;
     private final FaceRecognitionService faceRecognitionService;
     private final PasswordEncoder passwordEncoder;
+    private final StudentFaceEmbeddingRepository studentFaceEmbeddingRepository;
 
     @Value("${student.profile-picture.directory:uploads/profile-pictures}")
     private String profilePictureDirectory;
@@ -239,12 +237,14 @@ public class StudentServiceImpl implements StudentService {
 
         Student student = findStudent(id);
 
-        String registrationNumber = student.getRegistrationNumber();
         String profilePicture = student.getProfilePicture();
         User user = student.getUser();
 
         attendanceRepository.deleteByStudentId(id);
         enrollmentRepository.deleteByStudentId(id);
+
+        // Delete all face embeddings belonging to this student.
+        studentFaceEmbeddingRepository.deleteAllByStudent_Id(id);
 
         studentRepository.delete(student);
 
@@ -252,9 +252,7 @@ public class StudentServiceImpl implements StudentService {
             userRepository.delete(user);
         }
 
-        // File cleanup is best-effort. It must never delete arbitrary
-        // filesystem paths obtained from database values.
-        deleteFaceFiles(registrationNumber);
+        // Profile picture cleanup remains best-effort.
         deleteProfilePicture(profilePicture);
     }
 
@@ -500,26 +498,6 @@ public class StudentServiceImpl implements StudentService {
         }
 
         throw badRequest("Unsupported image type.");
-    }
-
-    // ------------------------------------------------------------
-    // FILE CLEANUP
-    // ------------------------------------------------------------
-
-    private void deleteFaceFiles(String registrationNumber) {
-
-        if (registrationNumber == null
-                || !registrationNumber.matches("[A-Za-z0-9_-]{1,64}")) {
-            return;
-        }
-
-        deleteFileQuietly(Paths.get(
-                "face-recognition-api", "embeddings",
-                registrationNumber + ".npy"));
-
-        deleteFileQuietly(Paths.get(
-                "face-recognition-api", "uploads",
-                registrationNumber + ".jpg"));
     }
 
     private void deleteProfilePicture(String storedPath) {

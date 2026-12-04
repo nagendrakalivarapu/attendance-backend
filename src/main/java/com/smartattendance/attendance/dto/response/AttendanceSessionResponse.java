@@ -23,6 +23,4 @@ public class AttendanceSessionResponse {
     private LocalDateTime closedAt;
 
     private AttendanceSessionStatus status;
-
-    private Long sessionId;
 }
