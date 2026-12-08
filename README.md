@@ -1,10 +1,10 @@
 # Smart Attendance Backend
 
-A Java 21 and Spring Boot REST API for the Smart Attendance application. This service manages users, authentication, authorization, students, teachers, courses, enrollments, attendance records and sessions, profile-picture uploads, face-recognition service integration, dashboards, and attendance email reports.
+The backend for the Smart Attendance System, built with **Java 21 and Spring Boot 4.1**. It provides REST APIs for authentication, role-based access, student and teacher management, courses, enrollments, attendance sessions, attendance reporting, and face-based attendance.
+
+Face recognition is integrated directly into this Spring Boot application using **ONNX Runtime Java and OpenCV**. The backend performs face detection, face alignment, ArcFace embedding generation, and face matching without requiring a separate Python FastAPI recognition service.
 
 **Repository:** https://github.com/nagendrakalivarapu/attendance-backend
-
-> This repository contains the Spring Boot backend only. Facial recognition inference is delegated to a separately configured face-recognition HTTP service; the backend communicates with it through `FaceRecognitionServiceImpl`.
 
 ---
 
@@ -17,128 +17,148 @@ A Java 21 and Spring Boot REST API for the Smart Attendance application. This se
 - [Prerequisites](#prerequisites)
 - [Configuration](#configuration)
 - [Database setup](#database-setup)
+- [Face recognition models](#face-recognition-models)
 - [Run locally](#run-locally)
 - [Authentication and authorization](#authentication-and-authorization)
 - [Initial administrator](#initial-administrator)
-- [Main API routes](#main-api-routes)
-- [Face-recognition integration](#face-recognition-integration)
-- [Attendance sessions](#attendance-sessions)
-- [File storage](#file-storage)
+- [API routes](#api-routes)
+- [Face recognition pipeline](#face-recognition-pipeline)
+- [Attendance workflow](#attendance-workflow)
+- [File uploads](#file-uploads)
 - [Build and tests](#build-and-tests)
 - [Production deployment](#production-deployment)
 - [Troubleshooting](#troubleshooting)
-- [Security notes](#security-notes)
+- [Security and biometric data](#security-and-biometric-data)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
 ## Features
 
-### Identity and access
-- Login using email and password.
-- Email OTP verification for administrator and teacher login.
-- JWT-based authentication.
+### Authentication and security
+- Email and password login.
+- Email OTP verification for administrators and teachers.
+- JWT bearer authentication.
 - Logout with token revocation.
 - Login and OTP rate limiting.
-- Role-based authorization for administrators, teachers, and students.
-- Initial administrator bootstrapping from environment configuration.
+- Role-based authorization for `ADMIN`, `TEACHER`, and `STUDENT`.
+- Initial administrator creation from environment configuration.
 
 ### Administration and academic management
-- Create, list, update, and delete student records.
-- Create, list, update, and delete teacher records.
-- Primary-administrator-only administration of other administrator accounts.
-- Course creation and management.
-- Student enrollment management and enrollment status changes.
-- User and role-aware dashboard data.
+- Student management and face registration/replacement.
+- Teacher management.
+- Administrator management with primary-administrator restrictions.
+- Course management.
+- Student enrollment management.
+- Role-specific dashboard data.
 
 ### Attendance
-- Create and manage attendance records.
-- Start and close attendance sessions.
+- Create and close course attendance sessions.
 - View open sessions and session history.
-- Student attendance using face-recognition verification.
-- Course, student, and session attendance queries.
-- Attendance dashboard and reporting functionality.
-- Preview and send attendance email reports.
+- Face-based student attendance.
+- Attendance records and summaries.
+- Course analytics and low-attendance reports.
+- Student attendance reports.
+- Attendance email preview and sending.
 
-### Face service integration
-- Register a student's face.
-- Replace an already registered face.
-- Submit an image for recognition during attendance.
-- Authenticate backend-to-face-service requests with a shared API key.
-- Handle upstream validation errors and service availability errors.
+### Built-in face recognition
+- SCRFD face detection using ONNX Runtime.
+- Five-landmark face alignment using OpenCV.
+- ArcFace embedding generation.
+- 512-dimensional normalized face embeddings.
+- Cosine-similarity face matching.
+- Face registration and replacement.
+- Image quality validation, including face count, confidence, face size, brightness, and blur checks.
+- CPU inference through ONNX Runtime Java.
 
 ---
 
 ## Architecture
 
-This repository is the application backend. Its main dependencies are MySQL and a separate face-recognition service.
+The Spring Boot backend owns application logic, persistence, and face-recognition inference.
 
 ```mermaid
-flowchart LR
-    UI[Frontend / API Client]
+flowchart TD
+    BROWSER[React Frontend]
     API[Spring Boot REST API]
-    SEC[Spring Security + JWT]
+    AUTH[Spring Security + JWT]
+    ATT[Attendance and Academic Services]
+    FACE[Built-in Face Recognition]
+    DET[SCRFD ONNX Face Detector]
+    ALIGN[OpenCV Face Alignment]
+    ARC[ArcFace ONNX Embedding Model]
+    MATCH[Embedding Matching]
     DB[(MySQL)]
-    FACE[Face Recognition HTTP Service]
-    FILES[Local Profile Picture Storage]
-    MAIL[SMTP Email Provider]
+    STORE[(Face Embeddings and Upload Storage)]
+    MAIL[SMTP Provider]
 
-    UI -->|HTTPS / JSON / multipart| API
-    API --> SEC
-    API -->|Spring Data JPA / Hibernate| DB
-    API -->|HTTP multipart + X-Face-API-Key| FACE
-    API --> FILES
-    API -->|SMTP| MAIL
+    BROWSER -->|HTTPS / JSON / multipart| API
+    API --> AUTH
+    AUTH --> ATT
+    ATT --> DB
+    ATT --> FACE
+    FACE --> DET
+    DET --> ALIGN
+    ALIGN --> ARC
+    ARC --> MATCH
+    MATCH --> STORE
+    API --> MAIL
 ```
 
 ### Responsibilities
 
 | Component | Responsibility |
 |---|---|
-| Spring Boot | REST endpoints, business rules, validation, orchestration |
-| Spring Security | Authentication, authorization, stateless request security |
-| JWT service and filter | Token creation, validation, request authentication |
-| MySQL | Users, academic records, enrollments, attendance, token revocation and related data |
-| Face-recognition service | Face registration, replacement and recognition operations |
-| SMTP provider | OTP and attendance email delivery |
-| Local filesystem | Uploaded profile pictures |
+| Spring Boot | REST APIs, request validation, business rules and orchestration |
+| Spring Security | JWT authentication and role authorization |
+| MySQL / JPA | Users, courses, enrollments, attendance and related records |
+| ONNX Runtime Java | Run face detection and recognition neural-network models |
+| OpenCV | Decode images, process pixels and align faces |
+| Face embedding storage | Store and retrieve registered face embeddings |
+| Spring Mail | OTP and attendance email delivery |
+| Local filesystem | Profile-picture uploads and configured model files |
 
-The face-recognition service is configured through `FACE_API_URL` and `FACE_API_KEY`. Its implementation and model runtime are not part of this repository.
+**There is no separate Python face-recognition API required by this backend architecture.** The browser sends the captured image to Spring Boot; Spring Boot executes the recognition pipeline.
 
 ---
 
 ## Technology stack
 
-| Technology | Use |
+| Technology | Purpose |
 |---|---|
 | Java 21 | Backend language |
 | Spring Boot 4.1.0 | Application framework |
-| Spring Web | REST controllers and HTTP handling |
+| Spring Web | REST endpoints |
 | Spring Security | Authentication and authorization |
-| Spring Data JPA / Hibernate | Relational persistence |
-| MySQL Connector/J | MySQL JDBC driver |
-| JJWT 0.12.6 | JWT implementation |
-| Spring Validation / Jakarta Validation | Request validation |
-| Spring Mail | SMTP email support |
-| Spring RestClient starter | HTTP client support for service integration |
-| Spring Boot Actuator | Application monitoring dependency |
-| Lombok | Reduce Java boilerplate |
+| Spring Data JPA / Hibernate | Database persistence |
+| MySQL Connector/J | MySQL connectivity |
+| JJWT 0.12.6 | JWT creation and validation |
+| Jakarta Validation | Request validation |
+| Spring Mail | Email delivery |
+| Spring RestClient | HTTP client support where needed |
+| Spring Boot Actuator | Application monitoring |
+| ONNX Runtime Java 1.32.0 | Neural-network inference |
+| OpenCV 4.9.0-0 | Face image processing and alignment |
+| Lombok | Java boilerplate reduction |
 | Maven | Build and dependency management |
-| JUnit / Spring Boot Test | Test dependencies |
+| JUnit / Spring Boot Test | Automated tests |
 
 ---
 
 ## Project structure
 
-The repository uses the Java package root `com.smartattendance`.
+The application package root is `com.smartattendance`.
 
 ```text
 attendance-backend/
-├── .mvn/
-│   └── wrapper/
+├── models/
+│   └── buffalo_l/
+│       ├── det_10g.onnx
+│       └── w600k_r50.onnx
+├── pom.xml
 ├── mvnw
 ├── mvnw.cmd
-├── pom.xml
-├── qodana.yaml
 └── src/
     ├── main/
     │   ├── java/com/smartattendance/
@@ -154,10 +174,9 @@ attendance-backend/
     │   │   ├── entity/
     │   │   ├── enums/
     │   │   ├── exception/
+    │   │   ├── face/
     │   │   ├── repository/
     │   │   ├── security/
-    │   │   │   ├── jwt/
-    │   │   │   └── service/
     │   │   ├── service/
     │   │   │   └── impl/
     │   │   └── util/
@@ -168,88 +187,81 @@ attendance-backend/
     └── test/
 ```
 
-### Important packages
+The tree above highlights the main areas; exact classes may evolve.
 
-- `attendance/`: attendance-session domain, including its controller, entity, repository, DTOs and service.
-- `config/`: Spring configuration, initial administrator creation, file resource configuration and application beans.
-- `controller/`: REST controllers for authentication, users, students, teachers, administrators, courses, enrollments, dashboards, attendance and email reports.
-- `dto/`: API request and response models.
-- `entity/`: JPA entities.
-- `enums/`: enumerated domain values, including user roles.
-- `exception/`: application exceptions and centralized exception handling.
-- `repository/`: Spring Data repositories.
-- `security/`: login and OTP rate limiting, JWT authentication filter and user-details loading.
-- `service/` and `service/impl/`: service contracts and business logic implementations.
-- `resources/`: environment-driven application properties.
+### Main areas
+
+- `attendance/`: attendance session domain.
+- `config/`: Spring configuration, ONNX model sessions, security, data initialization, and file resource configuration.
+- `controller/`: REST endpoints.
+- `dto/`: request and response models.
+- `entity/` and `repository/`: JPA entities and persistence repositories.
+- `face/`: face detection, image alignment, ONNX embedding generation, and embedding storage components (package organization may be split across service packages).
+- `security/`: JWT filtering, user details, login and OTP rate limiting.
+- `service/` and `service/impl/`: application business logic.
+- `src/main/resources/`: Spring configuration.
+- `models/buffalo_l/`: InsightFace Buffalo-L ONNX model files used by the face pipeline.
 
 ---
 
 ## Prerequisites
 
-Install the following:
-
-| Requirement | Version / notes |
+| Requirement | Notes |
 |---|---|
 | JDK | Java 21 |
 | MySQL | A supported MySQL server |
 | Git | To clone the repository |
-| Maven | Optional when using the included Maven Wrapper |
-| Face service | A separately running service compatible with the backend's face API contract |
-| SMTP account | Required for OTP and email delivery |
+| Maven | Optional; Maven Wrapper is included |
+| Memory and disk | Allow for ONNX models and OpenCV native libraries |
 
-Check Java:
+Check Java and MySQL:
 
 ```bash
 java -version
-```
-
-Check MySQL:
-
-```bash
 mysql --version
 ```
 
-The repository includes `mvnw` and `mvnw.cmd`, so a separate Maven installation is not required if the wrapper can download its configured Maven distribution.
+The Maven Wrapper scripts (`mvnw` and `mvnw.cmd`) can download and use the configured Maven distribution.
 
 ---
 
 ## Configuration
 
-The application reads configuration from `src/main/resources/application.properties`. Supply secrets through environment variables; do not put live credentials in source files or commit local environment files.
+Application settings are defined in `src/main/resources/application.properties`. Keep credentials in environment variables or your hosting platform's secret manager.
 
 ### Required environment variables
 
-| Variable | Purpose | Requirement |
+| Variable | Purpose | Notes |
 |---|---|---|
-| `DB_PASSWORD` | MySQL password | Set to the password for the selected MySQL account |
-| `JWT_SECRET` | JWT signing secret | Required; at least 32 bytes |
-| `FACE_API_KEY` | Shared backend/face-service key | Required; at least 32 characters |
-| `ADMIN_EMAIL` | Initial administrator email | Required |
-| `ADMIN_PASSWORD` | Initial administrator password | Required; at least 12 characters |
+| `DB_PASSWORD` | MySQL password | Password for the selected MySQL account |
+| `JWT_SECRET` | JWT signing key | Required; provide a cryptographically random secret of at least 32 bytes |
+| `ADMIN_NAME` | Initial administrator name | Must not be blank |
+| `ADMIN_EMAIL` | Initial administrator email | Must not be blank |
+| `ADMIN_PASSWORD` | Initial administrator password | At least 12 characters |
+
+The ONNX models must also exist at the configured model paths (see [Face recognition models](#face-recognition-models)).
 
 ### Optional environment variables
 
-| Variable | Default | Purpose |
+| Variable | Default | Description |
 |---|---|---|
-| `SERVER_PORT` | `8080` | HTTP server port |
-| `DB_URL` | `jdbc:mysql://localhost:3306/smart_attendence?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | JDBC URL |
+| `SERVER_PORT` | `8080` | HTTP port |
+| `DB_URL` | `jdbc:mysql://localhost:3306/smart_attendence?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC` | JDBC connection URL |
 | `DB_USERNAME` | `root` | MySQL username |
-| `JWT_EXPIRATION` | `86400000` | JWT lifetime in milliseconds (24 hours by default) |
-| `FRONTEND_URL` | `http://localhost:5173` | Allowed browser origin |
-| `FACE_API_URL` | `http://127.0.0.1:8000` | Face-recognition service base URL |
-| `ADMIN_NAME` | No default in the property file | Initial administrator display name; required by initializer |
+| `JWT_EXPIRATION` | `86400000` | JWT lifetime in milliseconds (24 hours) |
+| `FRONTEND_URL` | `http://localhost:5173` | Exact allowed frontend origin |
 | `MAIL_HOST` | `smtp.gmail.com` | SMTP hostname |
 | `MAIL_PORT` | `587` | SMTP port |
 | `MAIL_USERNAME` | Empty | SMTP account username |
-| `MAIL_PASSWORD` | Empty | SMTP account password / provider app password |
-| `COOKIE_SECURE` | `false` | Secure-cookie setting |
-| `COOKIE_SAME_SITE` | `Lax` | SameSite cookie setting |
+| `MAIL_PASSWORD` | Empty | SMTP password or provider app password |
+| `COOKIE_SECURE` | `false` | Secure-cookie configuration property |
+| `COOKIE_SAME_SITE` | `Lax` | SameSite configuration property |
 
-Email credentials are optional for application startup, but OTP and email delivery require a working SMTP configuration.
+SMTP values are optional for application startup, but email OTP and attendance email delivery require a working SMTP account.
 
 ### Example local environment
 
-In a Linux/macOS terminal, export values before starting the application:
+Linux/macOS shell:
 
 ```bash
 export SERVER_PORT=8080
@@ -263,9 +275,6 @@ export JWT_EXPIRATION=86400000
 
 export FRONTEND_URL='http://localhost:5173'
 
-export FACE_API_URL='http://127.0.0.1:8000'
-export FACE_API_KEY='replace_with_a_random_shared_key_of_at_least_32_characters'
-
 export ADMIN_NAME='Primary Administrator'
 export ADMIN_EMAIL='admin@example.com'
 export ADMIN_PASSWORD='replace_with_a_strong_password_of_at_least_12_characters'
@@ -276,33 +285,75 @@ export MAIL_USERNAME='your-smtp-account@example.com'
 export MAIL_PASSWORD='your-smtp-provider-app-password'
 ```
 
-Use the same `FACE_API_KEY` value in the separate face service. Do not use the example values in a real deployment.
+Do not use the example values in a real environment. Never commit actual credentials.
 
-For persistent configuration, use your operating system's environment management or the hosting platform's secret/environment-variable settings. Do not commit a file containing real values.
+### Application profiles
+
+The repository includes:
+- `application.properties`: common configuration.
+- `application-dev.properties`: development profile configuration.
+- `application-prod.properties`: production-specific settings (currently enables secure-cookie configuration by default).
+
+Activate a profile with:
+
+```bash
+export SPRING_PROFILES_ACTIVE=prod
+```
 
 ---
 
 ## Database setup
 
-The default JDBC URL points to a MySQL database named `smart_attendence`.
+The default JDBC URL uses a database named `smart_attendence`.
 
-Create it manually if your MySQL user does not have permission to create databases:
+Create it manually if your MySQL account cannot create databases:
 
 ```sql
 CREATE DATABASE smart_attendence;
 ```
 
-The application uses:
+The current JPA configuration uses:
 
 ```properties
-spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver
 spring.jpa.hibernate.ddl-auto=update
 spring.jpa.show-sql=false
-spring.jpa.properties.hibernate.format_sql=true
 spring.jpa.open-in-view=false
 ```
 
-Hibernate updates the schema based on the mapped entities when the application starts. For production systems, plan and use explicit database migrations and backups rather than relying indefinitely on automatic schema updates.
+Hibernate updates the schema based on mapped entities when the application starts. For production data, plan database backups and adopt explicit schema migrations as the project matures.
+
+---
+
+## Face recognition models
+
+The backend runs face recognition in Java using ONNX Runtime and OpenCV. The default model configuration is:
+
+| Property | Default path | Purpose |
+|---|---|---|
+| `face.models.detection` | `models/buffalo_l/det_10g.onnx` | SCRFD face detection |
+| `face.models.recognition` | `models/buffalo_l/w600k_r50.onnx` | ArcFace face recognition / embedding model |
+
+The model paths can be overridden with Spring configuration, for example:
+
+```bash
+export FACE_MODELS_DETECTION='models/buffalo_l/det_10g.onnx'
+export FACE_MODELS_RECOGNITION='models/buffalo_l/w600k_r50.onnx'
+```
+
+If you use these environment variable names, map them to the corresponding Spring properties in your deployment configuration:
+
+```properties
+face.models.detection=${FACE_MODELS_DETECTION:models/buffalo_l/det_10g.onnx}
+face.models.recognition=${FACE_MODELS_RECOGNITION:models/buffalo_l/w600k_r50.onnx}
+```
+
+Place the model files at the configured paths relative to the backend working directory, or supply absolute paths. The application must be able to read both files at startup.
+
+### Model files
+
+The Buffalo-L model directory can contain several ONNX assets. The current Spring configuration uses the detection and recognition models shown above. Do not remove model files until verifying that no configured component or test depends on them.
+
+**Model licensing:** verify and comply with the model provider's license and usage terms before distributing model assets or deploying them commercially.
 
 ---
 
@@ -317,161 +368,123 @@ cd attendance-backend
 
 ### 2. Start MySQL
 
-Make sure MySQL is running and that the configured database and credentials are usable.
+Ensure MySQL is running, the configured database is available, and the credentials have the necessary permissions.
 
-### 3. Start the face-recognition service
+### 3. Set required environment variables
 
-The backend validates the face API URL and requires a non-empty face API key of at least 32 characters during startup. Start the compatible face service and configure the same key on both services before launching this backend.
+Set `DB_PASSWORD`, `JWT_SECRET`, `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`. Configure SMTP values if you want OTP email and attendance email features to work.
 
-The separate face service must provide the operations expected by this backend, including registration, recognition and replacement routes.
+### 4. Verify the face model files
 
-### 4. Set environment variables
+Confirm both configured ONNX files exist:
 
-Use the example in [Configuration](#configuration). At minimum, set the required variables.
+```bash
+ls -lh models/buffalo_l/det_10g.onnx
+ls -lh models/buffalo_l/w600k_r50.onnx
+```
 
-### 5. Start Spring Boot
+### 5. Start the application
 
-Using the Maven Wrapper on Linux/macOS:
+Linux/macOS:
 
 ```bash
 ./mvnw spring-boot:run
 ```
 
-On Windows:
+Windows PowerShell:
 
 ```powershell
 .\mvnw.cmd spring-boot:run
 ```
 
-Alternatively, with Maven installed:
+Or, with Maven installed:
 
 ```bash
 mvn spring-boot:run
 ```
 
-The API listens on port `8080` by default:
+The API listens at:
 
 ```text
 http://localhost:8080
 ```
 
-The API routes use the `/api` prefix. For example, the login endpoint is `POST /api/auth/login`.
-
-### 6. Build an executable JAR
-
-Linux/macOS:
-
-```bash
-./mvnw clean package
-```
-
-Windows:
-
-```powershell
-.\mvnw.cmd clean package
-```
-
-Run the generated artifact (the Maven artifact name is `attendance-backend`, version `0.0.1-SNAPSHOT`):
-
-```bash
-java -jar target/attendance-backend-0.0.1-SNAPSHOT.jar
-```
+API routes are under `/api`. For example, login is `POST /api/auth/login`.
 
 ---
 
 ## Authentication and authorization
 
-The API uses stateless Spring Security with JWT bearer authentication. Send the access token on protected requests:
+The application uses stateless Spring Security and JWT bearer authentication. Include the token on protected requests:
 
 ```http
 Authorization: Bearer <access-token>
 ```
 
-The JWT filter extracts the bearer token, validates it, checks token revocation, loads the user, and establishes the security context.
+The JWT authentication filter validates the token, checks revocation, loads the user, and sets the authenticated security context.
 
 ### Login flow
 
-- **Student:** after valid credentials, login returns a JWT.
-- **Administrator and teacher:** after valid credentials, login initiates email OTP verification. The login response indicates that OTP is required; a JWT is returned after successful OTP verification.
-- **Logout:** the current bearer token is submitted to the logout endpoint and revoked.
+- **Student:** successful email/password login returns a JWT.
+- **Administrator and teacher:** valid credentials initiate an email OTP step; the JWT is returned after OTP verification.
+- **Logout:** the supplied bearer token is revoked.
 
-The authentication controller exposes:
+### Authentication endpoints
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/api/auth/login` | Verify credentials and begin login |
-| POST | `/api/auth/verify-otp` | Verify OTP and complete administrator/teacher login |
+| POST | `/api/auth/login` | Verify email and password |
+| POST | `/api/auth/verify-otp` | Verify OTP and complete login |
 | POST | `/api/auth/resend-otp` | Resend OTP |
-| GET | `/api/auth/me` | Return the authenticated email and role |
-| POST | `/api/auth/logout` | Revoke the presented bearer token |
+| GET | `/api/auth/me` | Return authenticated email and role |
+| POST | `/api/auth/logout` | Revoke the presented JWT |
 
-Login and OTP operations have rate-limiter checks. Request and response fields are defined by the DTOs under `dto/auth/`.
+Login and OTP operations have rate limiting.
 
 ### Roles
-
-The application defines the main roles:
 
 - `ADMIN`
 - `TEACHER`
 - `STUDENT`
 
-Examples of controller-level authorization:
-
-- Student and teacher creation: administrator only.
-- Course and enrollment creation/updates: administrator only.
-- Teachers: access to their teaching and attendance workflows.
-- Students: access to their own student information and open attendance sessions.
-- Administrator management: restricted further to the configured primary administrator.
-
-Authorization is enforced in Spring Security and with `@PreAuthorize` annotations. The service layer also applies ownership and role-aware checks for relevant operations.
+Controller security rules and `@PreAuthorize` checks protect role-specific operations. Service-level checks enforce relevant ownership and business rules as well.
 
 ### CORS
 
-The allowed frontend origin is configured with `FRONTEND_URL`. The security configuration allows the API's configured HTTP methods and the `Authorization`, `Content-Type`, and `Accept` request headers. CORS is configured for the origin supplied to the backend; set it to the exact deployed frontend origin.
+`FRONTEND_URL` defines the allowed frontend origin. Set it to the exact deployed origin, including scheme and port. The security configuration allows the API methods and the `Authorization`, `Content-Type`, and `Accept` headers. CORS credentials are disabled for the JWT bearer-token flow.
 
 ---
 
 ## Initial administrator
 
-At startup, `AdminDataInitializer` validates the configured administrator name, email and password.
+At startup, `AdminDataInitializer` validates `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`.
 
-- `ADMIN_NAME` must not be blank.
-- `ADMIN_EMAIL` must not be blank.
-- `ADMIN_PASSWORD` must contain at least 12 characters.
-- The password is encoded with the configured Spring Security password encoder.
-- An administrator is created only if the configured email does not already exist.
+- The name and email must not be blank.
+- The initial password must have at least 12 characters.
+- The password is stored using the configured password encoder.
+- The initializer creates the administrator only when the configured email does not already exist.
 
-**Changing the environment variable does not reset an existing administrator's password.** Use the application's account-management process for an existing account.
-
-Administrator management endpoints are additionally protected by primary-administrator checks in `AdminController`.
+**Changing the environment variable does not reset an existing administrator's password.** Use the account-management workflow for an existing account.
 
 ---
 
-## Main API routes
+## API routes
 
-All application routes below are relative to the backend origin. Unless noted as a public authentication operation, protected endpoints require a valid bearer token and the appropriate role.
+All endpoints below are relative to the backend origin and include the `/api` prefix. Protected routes require a valid bearer token and the appropriate role.
 
-### Authentication
-
-| Method | Route |
-|---|---|
-| POST | `/api/auth/login` |
-| POST | `/api/auth/verify-otp` |
-| POST | `/api/auth/resend-otp` |
-| GET | `/api/auth/me` |
-| POST | `/api/auth/logout` |
+The tables list the principal controller mappings. Request and response shapes are defined by the DTOs under `src/main/java/com/smartattendance/dto/`.
 
 ### Dashboards
 
-| Method | Route | Role |
-|---|---|---|
-| GET | `/api/dashboard/admin` | ADMIN |
-| GET | `/api/dashboard/teacher/me` | TEACHER |
-| GET | `/api/dashboard/student/me` | STUDENT |
+| Method | Endpoint |
+|---|---|
+| GET | `/api/dashboard/admin` |
+| GET | `/api/dashboard/teacher/me` |
+| GET | `/api/dashboard/student/me` |
 
 ### Students
 
-| Method | Route | Purpose |
+| Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/api/student` | Create student |
 | GET | `/api/student` | List students |
@@ -479,17 +492,15 @@ All application routes below are relative to the backend origin. Unless noted as
 | GET | `/api/student/{id}` | Get student |
 | PUT | `/api/student/{id}` | Update student |
 | DELETE | `/api/student/{id}` | Delete student |
-| POST | `/api/student/{id}/face` | Register face image |
-| PUT | `/api/student/{id}/face` | Replace registered face |
+| POST | `/api/student/{id}/face` | Register student face |
+| PUT | `/api/student/{id}/face` | Replace student face |
 | POST | `/api/student/{id}/profile-picture` | Upload profile picture |
 
-Student creation, administration and face registration/replacement are administrator-only in the controller.
-
-Face and profile-picture uploads use multipart form data with the field name `image`.
+Student creation and face registration/replacement are administrator-protected. Image uploads use multipart form data with the field name `image`.
 
 ### Teachers
 
-| Method | Route |
+| Method | Endpoint |
 |---|---|
 | POST | `/api/teacher` |
 | GET | `/api/teacher` |
@@ -497,13 +508,11 @@ Face and profile-picture uploads use multipart form data with the field name `im
 | PUT | `/api/teacher/{id}` |
 | DELETE | `/api/teacher/{id}` |
 
-These teacher management operations are administrator-only.
+Teacher management is administrator-protected.
 
 ### Administrators
 
-The base route is `/api/admin`:
-
-| Method | Route |
+| Method | Endpoint |
 |---|---|
 | GET | `/api/admin` |
 | GET | `/api/admin/{id}` |
@@ -511,11 +520,11 @@ The base route is `/api/admin`:
 | PUT | `/api/admin/{id}` |
 | DELETE | `/api/admin/{id}` |
 
-The controller applies a primary-administrator check to these operations.
+Administrator management includes primary-administrator checks.
 
 ### Courses
 
-| Method | Route |
+| Method | Endpoint |
 |---|---|
 | POST | `/api/course` |
 | GET | `/api/course` |
@@ -527,11 +536,9 @@ The controller applies a primary-administrator check to these operations.
 | GET | `/api/course/semester/{semester}` |
 | GET | `/api/course/teacher/{teacherId}` |
 
-Course creation, listing all courses, updates, deletes and teacher-specific administrative lookup are protected by role checks. Teachers can access their assigned courses and permitted course details.
-
 ### Enrollments
 
-| Method | Route |
+| Method | Endpoint |
 |---|---|
 | POST | `/api/enrollment` |
 | GET | `/api/enrollment` |
@@ -543,36 +550,32 @@ Course creation, listing all courses, updates, deletes and teacher-specific admi
 | PUT | `/api/enrollment/{id}/status` |
 | DELETE | `/api/enrollment/{id}` |
 
-Enrollment creation, listing all enrollments, status updates and deletion are administrator-only. Students can view their own enrollments; teachers can view their course enrollments and permitted enrollment information.
-
 ### Attendance sessions
 
-| Method | Route | Role |
-|---|---|---|
-| POST | `/api/attendance-sessions` | TEACHER |
-| GET | `/api/attendance-sessions/course/{courseId}/open` | TEACHER |
-| GET | `/api/attendance-sessions/{id}` | ADMIN, TEACHER, STUDENT |
-| PUT | `/api/attendance-sessions/{id}/close` | TEACHER |
-| GET | `/api/attendance-sessions/my-open` | STUDENT |
-| GET | `/api/attendance-sessions/my-history` | TEACHER |
-| GET | `/api/attendance-sessions/{sessionId}/attendance` | TEACHER |
-| GET | `/api/attendance-sessions/admin/history` | ADMIN |
+| Method | Endpoint |
+|---|---|
+| POST | `/api/attendance-sessions` |
+| GET | `/api/attendance-sessions/course/{courseId}/open` |
+| GET | `/api/attendance-sessions/{id}` |
+| PUT | `/api/attendance-sessions/{id}/close` |
+| GET | `/api/attendance-sessions/my-open` |
+| GET | `/api/attendance-sessions/my-history` |
+| GET | `/api/attendance-sessions/{sessionId}/attendance` |
+| GET | `/api/attendance-sessions/admin/history` |
 
-Starting a session uses a JSON `StartAttendanceRequest`. The session service manages creation, open-session lookup, closing, history and attendance retrieval.
+Teacher, student, and administrator permissions vary by operation. See `AttendanceSessionController` for the authoritative role declarations.
 
-### Attendance records and reporting
+### Attendance records and reports
 
-The attendance controller is rooted at `/api/attendance` and includes:
-
-| Method | Route |
+| Method | Endpoint |
 |---|---|
 | POST | `/api/attendance` |
 | GET | `/api/attendance/student/{studentId}` |
 | GET | `/api/attendance/course/{courseId}` |
 | GET | `/api/attendance/date/{date}` |
 | PUT | `/api/attendance/{id}` |
-| GET | `/api/attendance/admin/dashboard` |
 | DELETE | `/api/attendance/{id}` |
+| GET | `/api/attendance/admin/dashboard` |
 | GET | `/api/attendance/me/summary` |
 | GET | `/api/attendance/me/courses` |
 | GET | `/api/attendance/student/{studentId}/summary` |
@@ -582,220 +585,242 @@ The attendance controller is rooted at `/api/attendance` and includes:
 | GET | `/api/attendance/course/{courseId}/student-report` |
 | POST | `/api/attendance/face/{sessionId}` |
 
-Role rules are declared in `AttendanceController`. For analytics/report routes, the controller accepts a `threshold` query parameter with a default of `75`.
+Analytics/report endpoints accept a `threshold` query parameter where supported; the controller default is 75.
 
 ### Attendance email
 
-| Method | Route | Role |
+| Method | Endpoint | Role |
 |---|---|---|
 | POST | `/api/attendance-email/preview` | ADMIN |
 | POST | `/api/attendance-email/send` | ADMIN |
 
-Both endpoints accept an `AttendanceEmailRequest`. SMTP must be configured to send messages.
-
-> This section documents routes declared in the controllers inspected in this repository. For request schemas, response fields, and any additional routes, use the corresponding controller and DTO source as the authoritative contract.
+Both operations accept an `AttendanceEmailRequest` and require SMTP configuration for actual delivery.
 
 ---
 
-## Face-recognition integration
+## Face recognition pipeline
 
-The backend does not itself run the face model. It delegates face operations to the configured face service.
+Face recognition is implemented inside the backend Java application.
 
-Configuration:
+### Models
 
-- `FACE_API_URL`: base URL of the face service (default `http://127.0.0.1:8000`).
-- `FACE_API_KEY`: shared secret, required and at least 32 characters.
-- Header: `X-Face-API-Key`.
-
-The backend's `FaceRecognitionServiceImpl` sends multipart image requests to these upstream routes:
-
-| Operation | Upstream method and path |
+| Model | Purpose |
 |---|---|
-| Register face | POST `/face/register` |
-| Recognize face | POST `/face/recognize` |
-| Replace face | PUT `/face/replace` |
+| `det_10g.onnx` | SCRFD face detection |
+| `w600k_r50.onnx` | ArcFace feature embedding |
 
-It validates service configuration at startup, validates student identifiers and uploaded images, checks upstream success responses, and maps relevant upstream failures to application HTTP errors.
+### Recognition flow
 
-### Face workflow
+1. The frontend captures a face image and submits it to Spring Boot as multipart form data.
+2. The backend validates the uploaded image and decodes it with OpenCV.
+3. SCRFD detects faces and returns bounding boxes, confidence values, and five facial landmarks.
+4. The backend rejects images with no face or more than one detected face.
+5. Face quality checks evaluate detection confidence, face dimensions, brightness, and blur.
+6. OpenCV aligns the face using the five landmarks and the ArcFace reference template.
+7. The aligned image is normalized and passed to the ArcFace ONNX model.
+8. The recognition model returns a 512-dimensional face embedding.
+9. The embedding is L2-normalized.
+10. The backend compares it with registered embeddings using cosine similarity and an ambiguity margin.
+11. If the best match passes the recognition checks, the backend returns the matched student identity to the attendance workflow.
 
-1. An authorized request reaches the Spring Boot controller.
-2. Spring Security checks the user's JWT and role.
-3. The backend validates the student and image request.
-4. The backend sends the image and student identifier (for registration/replacement) to the configured face service.
-5. The backend includes the shared internal API key.
-6. The face service performs the face operation and returns a structured response.
-7. The backend checks the response and returns an application-level result.
+### Registration and replacement
 
-### Face authorization
+- Registration generates and stores an embedding for the selected student.
+- Replacement generates a new embedding and replaces the existing stored embedding data.
+- Registration and replacement are protected by administrator authorization.
+- Student identifiers are validated and resolved against student records before saving.
 
-The student controller explicitly marks both face registration and replacement as administrator-only. Students and teachers cannot invoke those controller operations under the declared role rules.
+### Runtime notes
 
-The shared face API key authenticates the backend service to the upstream face API. It does not replace end-user authentication or administrator authorization.
+The current Java implementation uses ONNX Runtime CPU inference. A CUDA provider is not required for the configured CPU runtime. Native OpenCV and ONNX Runtime libraries must be available for the operating system and architecture where the backend runs.
 
----
-
-## Attendance sessions
-
-Attendance sessions are a separate domain under `com.smartattendance.attendance`.
-
-A teacher can start a session for a course and close it when attendance collection is complete. Students can retrieve their open sessions. Teachers can retrieve their session history and the attendance captured for a session. Administrators have access to session history.
-
-The session endpoints are declared in `AttendanceSessionController`; the business logic is in `AttendanceSessionServiceImpl`.
-
-For face-based attendance, the attendance controller calls the face-recognition service to identify the submitted face, then passes the recognized identifier and authenticated context to the attendance service. The backend—not the face service alone—must decide whether the authenticated student may be credited with attendance.
+The recognition behavior depends on the correct model files and compatible preprocessing. Keep the detection and recognition model files consistent with the implementation and its tests.
 
 ---
 
-## File storage
+## Attendance workflow
 
-The backend exposes profile pictures from the local directory:
+1. A teacher opens an attendance session for a course.
+2. An enrolled student retrieves their available open sessions.
+3. The student captures an image using the frontend camera.
+4. The frontend sends the image to `POST /api/attendance/face/{sessionId}`.
+5. Spring Boot runs face detection and recognition locally using its ONNX models.
+6. The backend resolves the recognized registration number to a student.
+7. The attendance service validates the session and the authenticated student's eligibility.
+8. The attendance result is persisted in MySQL.
+9. The frontend displays the response and refreshes the attendance view.
+
+The backend is responsible for validating session state, student identity, enrollment, and duplicate attendance. A successful face match by itself must not bypass the attendance business rules.
+
+---
+
+## File uploads
+
+Profile pictures are stored on the backend filesystem under:
 
 ```text
 uploads/profile-pictures/
 ```
 
-The resource handler maps files in that directory to:
+They are exposed at:
 
 ```text
 /uploads/profile-pictures/**
 ```
 
-The security configuration permits GET requests to that public URL pattern.
-
-The upload endpoint is:
+The profile-picture endpoint is:
 
 ```http
 POST /api/student/{id}/profile-picture
 Content-Type: multipart/form-data
 ```
 
-The multipart field is named `image`.
+The uploaded file field is named `image`. The application multipart limits are 5 MB per file and 6 MB per request.
 
-The repository configuration sets multipart limits to 5 MB per file and 6 MB per request.
+Face registration/attendance images are processed for embeddings by the face pipeline. Face embedding persistence is handled by the configured embedding storage component; do not assume the original camera image is stored as the registered biometric template.
 
-For production, place this directory on persistent storage or migrate it to durable object storage. Protect backups and avoid storing unnecessary personal data.
+For production, use persistent storage for profile pictures and back up the database and registered face embeddings according to your retention policy.
 
 ---
 
 ## Build and tests
 
-Run the test suite:
+Run the automated tests:
 
 ```bash
 ./mvnw test
 ```
 
-Build the application:
+Run a clean build:
 
 ```bash
 ./mvnw clean package
 ```
 
-Skip tests during packaging only when intentionally required:
+Skip tests only when deliberately required:
 
 ```bash
 ./mvnw -DskipTests package
 ```
 
-The project includes Spring Boot Test and Spring Security Test dependencies. The current repository contains a Spring Boot application context test under `src/test`; the presence of test dependencies does not imply that all business workflows have comprehensive automated coverage.
+The executable JAR is generated under `target/`. To run the packaged application:
+
+```bash
+java -jar target/attendance-backend-0.0.1-SNAPSHOT.jar
+```
+
+Face-recognition tests may require the model files and native libraries to be present. Keep test fixtures and model paths aligned with the runtime configuration.
 
 ---
 
 ## Production deployment
 
-1. Provision a MySQL database and a separate face-recognition service.
-2. Configure all required environment variables in the hosting platform's secret manager.
-3. Use a strong, unique JWT signing secret and a separate strong face-service API key.
-4. Set `DB_URL` to the production database.
-5. Set `FACE_API_URL` to a network-reachable face-service URL.
-6. Configure the same `FACE_API_KEY` on the backend and face service.
+1. Provision MySQL and create the application database.
+2. Provision a Java 21 runtime compatible with the Spring Boot application.
+3. Provide the required environment variables through the host's secret manager.
+4. Set a strong JWT secret and unique database credentials.
+5. Include or mount both ONNX model files at the configured model paths.
+6. Ensure the runtime can load the ONNX Runtime and OpenCV native libraries.
 7. Set `FRONTEND_URL` to the exact deployed frontend origin.
-8. Configure SMTP credentials if OTP and attendance email functionality is required.
-9. Activate the production profile:
+8. Configure SMTP when OTP and attendance emails are required.
+9. Use persistent storage for profile pictures and durable storage/backup for face embeddings.
+10. Activate the production profile and run the JAR.
 
-   ```bash
-   export SPRING_PROFILES_ACTIVE=prod
-   ```
+Example:
 
-10. Build and run the JAR:
+```bash
+export SPRING_PROFILES_ACTIVE=prod
+java -jar target/attendance-backend-0.0.1-SNAPSHOT.jar
+```
 
-   ```bash
-   ./mvnw clean package
-   java -jar target/attendance-backend-0.0.1-SNAPSHOT.jar
-   ```
+### Deployment considerations
 
-### Production-specific notes
-
-- The `prod` profile currently sets `app.cookie.secure` to `true`. The application also exposes cookie-related configuration properties; verify the active authentication transport and cookie behavior when changing authentication architecture.
-- The backend uses stateless JWT security and the current authentication controller returns the JWT in the login/OTP response body. Do not assume that secure-cookie settings alone change the authentication transport.
-- The backend's face service URL must be reachable from the backend runtime. A localhost URL will refer to the backend container/host itself, not another deployed service.
-- Local profile-picture storage must be persisted across deploys.
-- The external face service must also retain its own biometric data and model files persistently.
-- Configure database backups, monitoring, TLS, and appropriate network access controls.
-- Consider schema migrations rather than using automatic Hibernate schema updates for managed production data.
+- The model files increase deployment size and must be present in the deployed runtime.
+- Check platform memory and disk limits; ONNX model loading and image processing require additional resources beyond the base Spring Boot application.
+- Ensure native OpenCV and ONNX Runtime libraries are compatible with the deployment OS and CPU architecture.
+- Use HTTPS for public API traffic.
+- Keep MySQL and model/embedding storage private to trusted services.
+- Persist uploaded profile pictures across restarts and redeployments.
+- Add database backups, monitoring, log retention, and health checks.
+- For production schema management, use explicit database migrations rather than depending indefinitely on Hibernate `ddl-auto=update`.
 
 ---
 
 ## Troubleshooting
 
-### Application fails because a required property is missing
+### Application cannot start because a required property is missing
 
-Verify that all required environment variables are set in the same process environment that launches Spring Boot:
+Check that these environment variables are set in the process that starts Spring Boot:
 
 - `JWT_SECRET`
-- `FACE_API_KEY`
 - `ADMIN_NAME`
 - `ADMIN_EMAIL`
 - `ADMIN_PASSWORD`
 
-The initial administrator password must be at least 12 characters. The face API key must be at least 32 characters.
+Also verify the MySQL password and database configuration. The initial admin password must have at least 12 characters.
+
+### ONNX model file not found
+
+- Check that `models/buffalo_l/det_10g.onnx` exists.
+- Check that `models/buffalo_l/w600k_r50.onnx` exists.
+- Confirm the application working directory.
+- Confirm the configured Spring property paths.
+- Check that the runtime user can read the files.
+
+### ONNX Runtime or OpenCV native library error
+
+- Use the Java version supported by this project.
+- Verify the deployment OS and CPU architecture are supported by the dependency binaries.
+- Do not remove or override the ONNX Runtime/OpenCV dependencies without checking model and image-processing tests.
+- Review the startup logs for native-library loading errors.
+
+### Face could not be detected
+
+- Use an image with one clearly visible face.
+- Avoid very dark, overexposed, or blurry images.
+- Make sure the face is large enough in the captured frame.
+- Confirm that the image is a supported JPEG or PNG file.
+- Check the detection model path and ONNX session startup logs.
+
+### Face recognition returns no match or an ambiguous match
+
+- Confirm the student has a registered face embedding.
+- Register a clear, current face image.
+- Ensure the detection and recognition model files are correct.
+- Check that the uploaded image contains exactly one face.
+- Review the configured recognition threshold and ambiguity checks in the recognition implementation; do not weaken them without testing false-match behavior.
 
 ### Cannot connect to MySQL
 
-- Confirm the MySQL service is running.
-- Confirm the database exists.
+- Confirm MySQL is running.
 - Check `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD`.
-- Confirm the database user can connect from the backend host.
+- Verify database permissions and network access.
 
-### Face service is unavailable
-
-- Confirm the face service is running.
-- Check `FACE_API_URL` and its network reachability from the backend.
-- Ensure the backend and face service have the same `FACE_API_KEY`.
-- Check upstream service logs and the backend logs for connectivity or HTTP errors.
-
-### Browser reports a CORS error
-
-- Set `FRONTEND_URL` to the exact browser origin, including scheme and port.
-- Restart the backend after changing its environment.
-- Ensure the frontend calls the expected backend URL.
-
-### OTP or attendance email is not sent
+### OTP email is not delivered
 
 - Configure `MAIL_USERNAME` and `MAIL_PASSWORD`.
-- Confirm the SMTP host and port.
-- Verify that the mail provider permits the chosen authentication method.
-- Check outbound SMTP connectivity and backend logs.
+- Check SMTP host, port, and provider settings.
+- Verify that the provider permits the configured authentication method.
+- Review the application logs for mail delivery exceptions.
 
-### Profile pictures disappear after deployment
+### Frontend reports a CORS error
 
-The current resource handler uses local filesystem storage. If the host uses ephemeral storage, uploaded files may be lost after replacement or restart. Configure a persistent volume or object storage.
+Set `FRONTEND_URL` to the exact browser origin and restart the backend.
 
 ---
 
-## Security notes
+## Security and biometric data
 
-- Never commit real passwords, API keys, JWT secrets, SMTP credentials, or production connection strings.
-- Use a JWT secret with at least 32 bytes and protect it as a production secret.
-- Keep `FACE_API_KEY` private and share it only between trusted services.
-- Expose the face API only through the intended trusted network path; do not treat the internal key as a substitute for role checks in Spring Boot.
-- Use HTTPS in production.
-- Keep CORS restricted to trusted frontend origins.
-- Keep the administrator bootstrap password private. The initializer does not overwrite an existing administrator account.
-- Review authorization when adding new endpoints, including both controller and service-layer ownership checks.
-- Biometric and attendance information is sensitive. Establish appropriate access controls, retention periods, consent processes, and secure backup/deletion policies.
-- The source configuration has been converted to environment-variable placeholders. Rotate any credentials that may have been exposed in earlier copies or commits.
+- Never commit database credentials, JWT secrets, SMTP passwords, or production configuration values.
+- Use a strong, unique JWT secret and protect it as a production secret.
+- Enforce role, ownership, session, and enrollment checks in the backend.
+- Use HTTPS for deployed API traffic.
+- Restrict CORS to trusted frontend origins.
+- Protect model files and face embeddings from unauthorized access.
+- Biometric and attendance records are sensitive personal data. Define consent, lawful use, retention, deletion, access-control, and backup policies appropriate to your deployment.
+- Avoid logging raw biometric images, full embeddings, access tokens, or passwords.
+- Keep uploaded files and database backups in access-controlled persistent storage.
+- Review model licensing and usage requirements before redistributing model files.
 
 ---
 
@@ -804,14 +829,16 @@ The current resource handler uses local filesystem storage. If the host uses eph
 1. Fork the repository.
 2. Create a feature branch.
 3. Make a focused change.
-4. Run the relevant tests and build.
-5. Open a pull request with a clear description.
+4. Add or update tests.
+5. Run the test suite and build.
+6. Open a pull request describing the change.
 
 Example:
 
 ```bash
 git checkout -b feature/my-change
 ./mvnw test
+./mvnw clean package
 git add .
 git commit -m "Describe the change"
 git push origin feature/my-change
@@ -821,4 +848,4 @@ git push origin feature/my-change
 
 ## License
 
-No license is declared in the repository.
+No license is declared in the repository. Add a license file if you intend to grant others specific rights to use, modify, or distribute this project.
